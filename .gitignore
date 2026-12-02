@@ -8,12 +8,6 @@ dist/
 frontend/dist/
 build/
 
-# Environment configurations (NEVER commit secrets)
-.env
-backend/.env
-backend/.env.local
-frontend/.env.local
-
 # WhatsApp Baileys Authentication state files
 whatsapp_auth/
 backend/whatsapp_auth/
