@@ -7,11 +7,10 @@ console.log('Connected');
 
 const db = mongoose.connection.db;
 
-// List collections
+
 const cols = await db.listCollections().toArray();
 console.log('Collections:', cols.map(c => c.name));
 
-// Check users collection raw
 const users = db.collection('users');
 const count = await users.countDocuments();
 console.log('Total users:', count);
@@ -34,7 +33,7 @@ if (kasim) {
   console.log(JSON.stringify(kasim, null, 2));
 } else {
   console.log('\nKasim not found, searching all names...');
-  const allNames = await users.find({}).project({name:1, role:1}).toArray();
+  const allNames = await users.find({}).project({ name: 1, role: 1 }).toArray();
   allNames.forEach(u => console.log(' -', u.name, '(', u.role, ')'));
 }
 
