@@ -22,7 +22,9 @@ import {
   Settings,
   ChevronLeft,
   ChevronRight,
-  Shield
+  Shield,
+  ScanFace,
+  FileText
 } from 'lucide-react';
 
 export const Sidebar = ({ isCollapsed, setIsCollapsed, isMobileOpen, setIsMobileOpen }) => {
@@ -37,12 +39,6 @@ export const Sidebar = ({ isCollapsed, setIsCollapsed, isMobileOpen, setIsMobile
           to: '/dashboard',
           label: 'Dashboard',
           icon: LayoutDashboard,
-          roles: ['super_admin', 'admin', 'principal', 'teacher', 'parent', 'student']
-        },
-        {
-          to: '/directory',
-          label: 'School Directory',
-          icon: GraduationCap,
           roles: ['super_admin', 'admin', 'principal', 'teacher', 'parent', 'student']
         }
       ]
@@ -75,6 +71,13 @@ export const Sidebar = ({ isCollapsed, setIsCollapsed, isMobileOpen, setIsMobile
           roles: ['super_admin', 'admin', 'principal', 'teacher', 'parent', 'student']
         },
         {
+          to: '/smart-attendance',
+          label: 'AI Face Attendance',
+          icon: ScanFace,
+          badge: 'AI',
+          roles: ['super_admin', 'admin', 'principal', 'teacher']
+        },
+        {
           to: '/teacher-attendance',
           label: 'Teacher Attendance',
           icon: UserCheck,
@@ -85,6 +88,12 @@ export const Sidebar = ({ isCollapsed, setIsCollapsed, isMobileOpen, setIsMobile
           label: 'Homework',
           icon: BookOpen,
           roles: ['super_admin', 'admin', 'principal', 'teacher', 'parent', 'student']
+        },
+        {
+          to: '/apply-leave',
+          label: 'Apply for Leave',
+          icon: FileText,
+          roles: ['student']
         }
       ]
     },

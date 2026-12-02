@@ -13,6 +13,7 @@ import { Parents } from './pages/Parents.jsx';
 import { Teachers } from './pages/Teachers.jsx';
 import { TeacherAttendance } from './pages/TeacherAttendance.jsx';
 import { Attendance } from './pages/Attendance.jsx';
+import { SmartAttendance } from './pages/SmartAttendance.jsx';
 import { Fees } from './pages/Fees.jsx';
 import { Homework } from './pages/Homework.jsx';
 import { Exams } from './pages/Exams.jsx';
@@ -25,7 +26,7 @@ import { Communications } from './pages/Communications.jsx';
 import { Reports } from './pages/Reports.jsx';
 import { Settings } from './pages/Settings.jsx';
 import { Profile } from './pages/Profile.jsx';
-import { MasterDirectory } from './pages/MasterDirectory.jsx';
+import { ApplyLeave } from './pages/ApplyLeave.jsx';
 import { Loader } from './components/Loader.jsx';
 
 // Protected Route Guard with RBAC checks
@@ -85,8 +86,15 @@ export const App = () => {
               }
             >
               <Route path="/dashboard" element={<Dashboard />} />
-              <Route path="/directory" element={<MasterDirectory />} />
-              <Route path="/students" element={<Students />} />
+              <Route path="/directory" element={<Navigate to="/dashboard" replace />} />
+              <Route
+                path="/students"
+                element={
+                  <ProtectedRoute allowedRoles={['super_admin', 'admin', 'principal', 'teacher']}>
+                    <Students />
+                  </ProtectedRoute>
+                }
+              />
               <Route
                 path="/parents"
                 element={
@@ -111,9 +119,32 @@ export const App = () => {
                   </ProtectedRoute>
                 }
               />
+              <Route
+                path="/smart-attendance"
+                element={
+                  <ProtectedRoute allowedRoles={['super_admin', 'admin', 'principal', 'teacher']}>
+                    <SmartAttendance />
+                  </ProtectedRoute>
+                }
+              />
               <Route path="/attendance" element={<Attendance />} />
-              <Route path="/fees" element={<Fees />} />
+              <Route
+                path="/fees"
+                element={
+                  <ProtectedRoute allowedRoles={['super_admin', 'admin', 'principal', 'parent', 'student']}>
+                    <Fees />
+                  </ProtectedRoute>
+                }
+              />
               <Route path="/homework" element={<Homework />} />
+              <Route
+                path="/apply-leave"
+                element={
+                  <ProtectedRoute allowedRoles={['student']}>
+                    <ApplyLeave />
+                  </ProtectedRoute>
+                }
+              />
               <Route path="/exams" element={<Exams />} />
               <Route
                 path="/ai-exam-generator"

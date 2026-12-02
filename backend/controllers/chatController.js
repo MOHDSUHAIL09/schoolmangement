@@ -115,22 +115,65 @@ export const getConversations = async (req, res, next) => {
       })
     );
 
-    // Sort by most recent message
-    conversations.sort((a, b) => {
-      const timeA = a.lastMessageTime ? new Date(a.lastMessageTime).getTime() : 0;
-      const timeB = b.lastMessageTime ? new Date(b.lastMessageTime).getTime() : 0;
-      return timeB - timeA;
+    // Deduplicate compatibility alias accounts (@school.com / principal@schoolsphere.com)
+    // when a primary @schoolsphere.com account with the same name & role already exists
+    // and the alias has zero existing chat history.
+    const seenPrimaryKeys = new Set();
+    conversations.forEach((c) => {
+      const email = (c.user?.email || '').toLowerCase();
+      if (email.endsWith('@schoolsphere.com') && !email.startsWith('principal@')) {
+        seenPrimaryKeys.add(`${(c.user?.name || '').trim().toLowerCase()}|${c.user?.role}`);
+      }
     });
 
-    let result = conversations;
+    const deduplicated = conversations.filter((c) => {
+      const email = (c.user?.email || '').toLowerCase();
+      const key = `${(c.user?.name || '').trim().toLowerCase()}|${c.user?.role}`;
+      const isAlias = email.endsWith('@school.com') || email.startsWith('principal@');
+      if (isAlias && seenPrimaryKeys.has(key) && !c.lastMessageTime) {
+        return false;
+      }
+      return true;
+    });
+
+    // Sort by most recent message, then primary avatar/name
+    deduplicated.sort((a, b) => {
+      const timeA = a.lastMessageTime ? new Date(a.lastMessageTime).getTime() : 0;
+      const timeB = b.lastMessageTime ? new Date(b.lastMessageTime).getTime() : 0;
+      if (timeB !== timeA) return timeB - timeA;
+      return (a.user?.name || '').localeCompare(b.user?.name || '');
+    });
+
+    let result = deduplicated;
     if (req.query.channel && req.query.channel !== 'all') {
-      result = conversations.filter((c) => c.channelType === req.query.channel);
+      result = deduplicated.filter((c) => c.channelType === req.query.channel);
     }
 
     res.status(200).json({ success: true, data: result });
   } catch (err) {
     next(err);
   }
+};
+
+// Shared strict role-based 1-on-1 isolation check
+const assertCanAccessChat = (myRole, receiverRole, actionLabel = 'access chats with') => {
+  if (myRole === 'student') {
+    if (receiverRole === 'student') {
+      return `Access denied: Students cannot ${actionLabel} other students.`;
+    }
+    if (receiverRole === 'parent') {
+      return `Access denied: Students cannot ${actionLabel} parents.`;
+    }
+  }
+  if (myRole === 'parent') {
+    if (receiverRole === 'student') {
+      return `Access denied: Parents cannot ${actionLabel} students directly.`;
+    }
+    if (receiverRole === 'parent') {
+      return `Access denied: Parents cannot ${actionLabel} other parents.`;
+    }
+  }
+  return null;
 };
 
 // @desc    Get chat messages with a specific user (strictly isolated 1-on-1)
@@ -146,25 +189,9 @@ export const getMessages = async (req, res, next) => {
       return res.status(404).json({ success: false, message: 'Contact not found.' });
     }
 
-    // Role-based isolation enforcement:
-    // 1. Student cannot access messages with other students or parents
-    if (req.user.role === 'student') {
-      if (receiver.role === 'student') {
-        return res.status(403).json({ success: false, message: 'Access denied: Students cannot access chats with other students.' });
-      }
-      if (receiver.role === 'parent') {
-        return res.status(403).json({ success: false, message: 'Access denied: Students cannot access chats with parents.' });
-      }
-    }
-
-    // 2. Parent cannot access messages with students or other parents
-    if (req.user.role === 'parent') {
-      if (receiver.role === 'student') {
-        return res.status(403).json({ success: false, message: 'Access denied: Parents cannot access student chats.' });
-      }
-      if (receiver.role === 'parent') {
-        return res.status(403).json({ success: false, message: 'Access denied: Parents cannot access chats with other parents.' });
-      }
+    const denyReason = assertCanAccessChat(req.user.role, receiver.role, 'access chats with');
+    if (denyReason) {
+      return res.status(403).json({ success: false, message: denyReason });
     }
 
     // Deterministic 1-on-1 conversation ID
@@ -187,11 +214,43 @@ export const getMessages = async (req, res, next) => {
   }
 };
 
+// @desc    Clear chat messages in a 1-on-1 conversation
+// @route   DELETE /api/chat/messages/:receiverId
+// @access  Private
+export const clearMessages = async (req, res, next) => {
+  try {
+    const senderId = req.user._id;
+    const { receiverId } = req.params;
+
+    const receiver = await User.findById(receiverId).select('role');
+    if (!receiver) {
+      return res.status(404).json({ success: false, message: 'Contact not found.' });
+    }
+
+    const denyReason = assertCanAccessChat(req.user.role, receiver.role, 'clear chats with');
+    if (denyReason) {
+      return res.status(403).json({ success: false, message: denyReason });
+    }
+
+    const convId = getConversationId(senderId, receiverId);
+    const result = await Chat.deleteMany({ conversationId: convId });
+
+    res.status(200).json({
+      success: true,
+      message: 'Conversation history cleared.',
+      deletedCount: result.deletedCount || 0
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
 // @desc    Send a message via HTTP REST (strictly isolated 1-on-1)
 // @route   POST /api/chat/messages
 // @access  Private
 export const sendMessage = async (req, res, next) => {
   try {
+    const startMs = Date.now();
     const { receiverId, message } = req.body;
 
     if (!receiverId || !message || typeof message !== 'string') {
@@ -207,25 +266,9 @@ export const sendMessage = async (req, res, next) => {
       return res.status(404).json({ success: false, message: 'Contact not found or inactive.' });
     }
 
-    // Role-based privacy enforcement:
-    // 1. Student can only message teachers, principals, admins (NEVER students, NEVER parents)
-    if (req.user.role === 'student') {
-      if (receiver.role === 'student') {
-        return res.status(403).json({ success: false, message: 'Access denied: Students cannot message other students.' });
-      }
-      if (receiver.role === 'parent') {
-        return res.status(403).json({ success: false, message: 'Access denied: Students cannot message parents.' });
-      }
-    }
-
-    // 2. Parent can only message teachers, principals, admins (NEVER students, NEVER other parents)
-    if (req.user.role === 'parent') {
-      if (receiver.role === 'student') {
-        return res.status(403).json({ success: false, message: 'Access denied: Parents cannot message students directly.' });
-      }
-      if (receiver.role === 'parent') {
-        return res.status(403).json({ success: false, message: 'Access denied: Parents cannot message other parents.' });
-      }
+    const denyReason = assertCanAccessChat(req.user.role, receiver.role, 'message');
+    if (denyReason) {
+      return res.status(403).json({ success: false, message: denyReason });
     }
 
     const convId = getConversationId(req.user._id, receiverId);
@@ -257,7 +300,8 @@ export const sendMessage = async (req, res, next) => {
     res.status(201).json({
       success: true,
       data: populated,
-      aiReply: aiReply || null
+      aiReply: aiReply || null,
+      responseTimeMs: Date.now() - startMs
     });
   } catch (err) {
     next(err);

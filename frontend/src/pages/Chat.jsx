@@ -9,22 +9,91 @@ import {
   MessageSquare,
   Search,
   Send,
-  User,
   CheckCheck,
   ChevronLeft,
-  Sparkles,
   Copy,
   Check,
-  RotateCcw,
-  Languages,
+  Trash2,
   GraduationCap,
   Users,
   Building2,
-  ShieldCheck,
   Lock,
-  Layers,
-  ShieldAlert
+  Layers
 } from 'lucide-react';
+
+const AVATAR_TONES = [
+  'bg-[#FFF0EB] text-[#FF5E3A] border-[#FFD5C5]',
+  'bg-slate-900 text-white border-slate-700',
+  'bg-emerald-50 text-emerald-700 border-emerald-200',
+  'bg-amber-50 text-amber-800 border-amber-200',
+  'bg-blue-50 text-blue-700 border-blue-200'
+];
+
+const getInitials = (name) => {
+  const parts = String(name || 'SS').trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return 'SS';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+};
+
+const ChatAvatar = ({ contact, sizeClass = 'w-10 h-10 text-xs' }) => {
+  const [imgFailed, setImgFailed] = useState(false);
+  const src = contact?.profileImage?.trim();
+  const initials = getInitials(contact?.name);
+  const toneIndex =
+    String(contact?._id || contact?.name || '')
+      .split('')
+      .reduce((acc, ch) => acc + ch.charCodeAt(0), 0) % AVATAR_TONES.length;
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [src]);
+
+  if (!src || imgFailed) {
+    return (
+      <div
+        className={`${sizeClass} rounded-full shrink-0 border flex items-center justify-center font-bold select-none ${AVATAR_TONES[toneIndex]}`}
+        aria-label={contact?.name || 'User avatar'}
+      >
+        {initials}
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={src}
+      alt={contact?.name || 'Contact'}
+      onError={() => setImgFailed(true)}
+      className={`${sizeClass} rounded-full shrink-0 object-cover border border-slate-200 bg-slate-100`}
+    />
+  );
+};
+
+/**
+ * Safely renders **bold** and `code` spans as React elements without innerHTML.
+ */
+const renderFormattedText = (text) => {
+  if (!text) return null;
+  const segments = String(text).split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return segments.map((seg, idx) => {
+    if (seg.startsWith('**') && seg.endsWith('**') && seg.length > 4) {
+      return (
+        <strong key={idx} className="font-semibold">
+          {seg.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (seg.startsWith('`') && seg.endsWith('`') && seg.length > 2) {
+      return (
+        <code key={idx} className="px-1.5 py-0.5 rounded bg-black/5 font-mono text-[11px]">
+          {seg.slice(1, -1)}
+        </code>
+      );
+    }
+    return <React.Fragment key={idx}>{seg}</React.Fragment>;
+  });
+};
 
 export const Chat = () => {
   const { user } = useAuth();
@@ -39,42 +108,51 @@ export const Chat = () => {
   const [searchTerm, setSearchTerm] = useState('');
   const [loading, setLoading] = useState(true);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [isClearing, setIsClearing] = useState(false);
   const [copiedId, setCopiedId] = useState(null);
   const [activeChannelFilter, setActiveChannelFilter] = useState('all');
 
   const messagesEndRef = useRef(null);
+  const inputRef = useRef(null);
   const typingTimeoutRef = useRef(null);
+  const streamIntervalRef = useRef(null);
   const activeContactRef = useRef(null);
   activeContactRef.current = activeContact;
 
+  const stopActiveStream = () => {
+    if (streamIntervalRef.current) {
+      clearInterval(streamIntervalRef.current);
+      streamIntervalRef.current = null;
+    }
+  };
+
   useEffect(() => {
     fetchConversations();
+    return () => {
+      stopActiveStream();
+      clearTimeout(typingTimeoutRef.current);
+    };
   }, []);
 
-  // Listen to Socket.io events with strict 1-on-1 isolation
+  // Socket listeners with strict 1-on-1 isolation
   useEffect(() => {
     const socket = getSocket();
     if (!socket) return;
 
-    socket.on('online_users', (users) => {
+    const handleOnlineUsers = (users) => {
       setOnlineUserIds(users || []);
-    });
+    };
 
-    socket.on('message_received', (msg) => {
+    const handleMessageReceived = (msg) => {
       const currentUserId = (user?.id || user?._id)?.toString();
-      const currentActive = activeContactRef.current;
-      const activeId = currentActive?._id?.toString();
+      const activeId = activeContactRef.current?._id?.toString();
 
       if (!currentUserId || !activeId) {
         fetchConversations();
         return;
       }
 
-      // STRICT 1-ON-1 ISOLATION:
-      // The incoming message MUST strictly match the exact conversation room of this user and the active contact.
-      // Other students' or parents' chats will NEVER match and are completely ignored.
       const expectedRoom = [currentUserId, activeId].sort().join(':');
-
       if (msg.conversationId === expectedRoom) {
         setMessages((prev) => {
           if (prev.some((m) => m._id && msg._id && m._id.toString() === msg._id.toString())) {
@@ -85,31 +163,35 @@ export const Chat = () => {
         setIsTyping(false);
       }
       fetchConversations();
-    });
+    };
 
-    socket.on('typing', (room) => {
+    const handleTyping = (room) => {
       const currentUserId = (user?.id || user?._id)?.toString();
-      const currentActive = activeContactRef.current;
-      const activeId = currentActive?._id?.toString();
+      const activeId = activeContactRef.current?._id?.toString();
       if (!currentUserId || !activeId) return;
-
-      const expectedRoom = [currentUserId, activeId].sort().join(':');
-      if (room === expectedRoom) {
+      if (room === [currentUserId, activeId].sort().join(':')) {
         setIsTyping(true);
       }
-    });
+    };
 
-    socket.on('stop_typing', (room) => {
+    const handleStopTyping = (room) => {
       const currentUserId = (user?.id || user?._id)?.toString();
-      const currentActive = activeContactRef.current;
-      const activeId = currentActive?._id?.toString();
+      const activeId = activeContactRef.current?._id?.toString();
       if (!currentUserId || !activeId) return;
-
-      const expectedRoom = [currentUserId, activeId].sort().join(':');
-      if (room === expectedRoom) {
+      if (room === [currentUserId, activeId].sort().join(':')) {
         setIsTyping(false);
       }
-    });
+    };
+
+    socket.on('online_users', handleOnlineUsers);
+    socket.on('message_received', handleMessageReceived);
+    socket.on('typing', handleTyping);
+    socket.on('stop_typing', handleStopTyping);
+
+    if (user && (user.id || user._id)) {
+      socket.emit('setup', user);
+      socket.emit('get_online_users');
+    }
 
     return () => {
       const currentUserId = (user?.id || user?._id)?.toString();
@@ -117,24 +199,23 @@ export const Chat = () => {
         const room = [currentUserId, activeContactRef.current._id.toString()].sort().join(':');
         socket.emit('leave_chat', room);
       }
-      socket.off('online_users');
-      socket.off('message_received');
-      socket.off('typing');
-      socket.off('stop_typing');
+      socket.off('online_users', handleOnlineUsers);
+      socket.off('message_received', handleMessageReceived);
+      socket.off('typing', handleTyping);
+      socket.off('stop_typing', handleStopTyping);
     };
   }, [user]);
 
-  // Auto-scroll to bottom of messages
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages, isTyping]);
+    messagesEndRef.current?.scrollIntoView({ behavior: 'auto' });
+  }, [messages.length, isTyping]);
 
   const fetchConversations = async () => {
     try {
       const res = await chatAPI.getConversations();
       if (res.success && res.data) {
         setConversations(res.data);
-        if (!activeContact && res.data.length > 0) {
+        if (!activeContactRef.current && res.data.length > 0) {
           selectConversation(res.data[0].user);
         }
       }
@@ -146,17 +227,18 @@ export const Chat = () => {
   };
 
   const selectConversation = async (contact) => {
+    stopActiveStream();
     const socket = getSocket();
     const currentUserId = (user?.id || user?._id)?.toString();
 
-    // Leave previous room if any
-    if (socket && currentUserId && activeContact?._id) {
-      const prevRoom = [currentUserId, activeContact._id.toString()].sort().join(':');
+    if (socket && currentUserId && activeContactRef.current?._id) {
+      const prevRoom = [currentUserId, activeContactRef.current._id.toString()].sort().join(':');
       socket.emit('leave_chat', prevRoom);
     }
 
     setActiveContact(contact);
     activeContactRef.current = contact;
+    setIsTyping(false);
 
     try {
       const res = await chatAPI.getMessages(contact._id);
@@ -164,19 +246,42 @@ export const Chat = () => {
         setMessages(res.data || []);
       }
 
-      // Join new private conversation room
       if (socket && currentUserId && contact?._id) {
         const convRoom = [currentUserId, contact._id.toString()].sort().join(':');
         socket.emit('join_chat', convRoom);
       }
+      setConversations((prev) =>
+        prev.map((c) => (c.user?._id === contact._id ? { ...c, unreadCount: 0 } : c))
+      );
     } catch (err) {
       showToast(err.message, 'error', 'Error Loading Messages');
     }
   };
 
-  const isRtlText = (text) => {
-    return /[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/.test(text || '');
+  const handleClearConversation = async () => {
+    if (!activeContact || isClearing || isSubmitting) return;
+    stopActiveStream();
+    setIsClearing(true);
+    try {
+      const res = await chatAPI.clearMessages(activeContact._id);
+      if (res.success) {
+        setMessages([]);
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.user?._id === activeContact._id ? { ...c, lastMessage: '', lastMessageTime: null, unreadCount: 0 } : c
+          )
+        );
+        showToast('Conversation cleared.', 'success', 'Messages Cleared');
+        inputRef.current?.focus();
+      }
+    } catch (err) {
+      showToast(err.message || 'Could not clear messages.', 'error', 'Clear Failed');
+    } finally {
+      setIsClearing(false);
+    }
   };
+
+  const isRtlText = (text) => /[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]/.test(text || '');
 
   const handleCopyMessage = (id, text) => {
     if (!text) return;
@@ -185,10 +290,11 @@ export const Chat = () => {
     setTimeout(() => setCopiedId(null), 2000);
   };
 
-  const sendMessageWithAI = async (textToSend) => {
-    if (!textToSend.trim() || !activeContact || isSubmitting) return;
+  const sendMessage = async (textToSend) => {
+    const messageText = String(textToSend || '').trim();
+    if (!messageText || !activeContact || isSubmitting) return;
 
-    const messageText = textToSend.trim();
+    stopActiveStream();
     setNewMessage('');
     setIsSubmitting(true);
 
@@ -205,13 +311,9 @@ export const Chat = () => {
       createdAt: new Date().toISOString()
     };
 
-    // 1. Immediately display user message in conversation
     setMessages((prev) => [...prev, tempUserMsg]);
-
-    // 2. Immediately show "AI is typing..." indicator
     setIsTyping(true);
 
-    // Stop client typing socket
     const socket = getSocket();
     if (socket && user) {
       const convRoom = [user.id || user._id, activeContact._id].sort().join(':');
@@ -219,59 +321,57 @@ export const Chat = () => {
     }
 
     try {
-      // 3. Send message to backend and receive fast context-aware AI reply
       const res = await chatAPI.sendMessage({
         receiverId: activeContact._id,
         message: messageText
       });
 
       if (res.success) {
-        // Replace temp message with persisted message
         if (res.data) {
-          setMessages((prev) =>
-            prev.map((m) => (m._id === tempId ? res.data : m))
-          );
+          setMessages((prev) => prev.map((m) => (m._id === tempId ? res.data : m)));
         }
 
-        // 4. Handle AI reply with high-speed progressive rendering
         if (res.aiReply) {
           setIsTyping(false);
-          const replyId = res.aiReply._id || 'ai-' + Date.now();
+          const replyId = res.aiReply._id || 'reply-' + Date.now();
           const fullText = res.aiReply.message;
 
-          // Check if already in messages from socket
+          let alreadyRenderedBySocket = false;
           setMessages((prev) => {
             if (prev.some((m) => m._id && m._id.toString() === replyId.toString())) {
+              alreadyRenderedBySocket = true;
               return prev;
             }
             return [...prev, { ...res.aiReply, message: '' }];
           });
 
-          // Ultra-fast streaming (renders full answer in ~120ms)
-          let currentLen = 0;
-          const chunkSize = Math.max(3, Math.floor(fullText.length / 10));
-          const streamInterval = setInterval(() => {
-            currentLen += chunkSize;
-            if (currentLen >= fullText.length) {
-              clearInterval(streamInterval);
-              setMessages((prev) =>
-                prev.map((m) =>
-                  m._id?.toString() === replyId.toString()
-                    ? { ...m, message: fullText }
-                    : m
-                )
-              );
-              fetchConversations();
-            } else {
-              setMessages((prev) =>
-                prev.map((m) =>
-                  m._id?.toString() === replyId.toString()
-                    ? { ...m, message: fullText.slice(0, currentLen) }
-                    : m
-                )
-              );
-            }
-          }, 12);
+          if (alreadyRenderedBySocket) {
+            fetchConversations();
+          } else {
+            let step = 0;
+            const totalSteps = 4;
+            const chunkSize = Math.max(16, Math.ceil(fullText.length / totalSteps));
+            let currentLen = 0;
+
+            streamIntervalRef.current = setInterval(() => {
+              step += 1;
+              currentLen = Math.min(fullText.length, currentLen + chunkSize);
+              if (currentLen >= fullText.length || step >= totalSteps) {
+                stopActiveStream();
+                setMessages((prev) =>
+                  prev.map((m) => (m._id?.toString() === replyId.toString() ? { ...res.aiReply, message: fullText } : m))
+                );
+                messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+                fetchConversations();
+              } else {
+                setMessages((prev) =>
+                  prev.map((m) =>
+                    m._id?.toString() === replyId.toString() ? { ...res.aiReply, message: fullText.slice(0, currentLen) } : m
+                  )
+                );
+              }
+            }, 14);
+          }
         } else {
           setIsTyping(false);
           fetchConversations();
@@ -279,27 +379,30 @@ export const Chat = () => {
       }
     } catch (err) {
       setIsTyping(false);
-      const errorMsg = {
-        _id: 'err-' + Date.now(),
-        senderId: activeContact,
-        message: "Sorry, I couldn't process that inquiry right now. Please try again.",
-        createdAt: new Date().toISOString()
-      };
-      setMessages((prev) => [...prev, errorMsg]);
+      setMessages((prev) => [
+        ...prev,
+        {
+          _id: 'err-' + Date.now(),
+          senderId: activeContact,
+          message: err.message || "Unable to send your message right now. Please try again.",
+          createdAt: new Date().toISOString()
+        }
+      ]);
     } finally {
       setIsSubmitting(false);
+      inputRef.current?.focus();
     }
   };
 
-  const handleSendMessage = async (e) => {
+  const handleSubmit = async (e) => {
     if (e) e.preventDefault();
-    await sendMessageWithAI(newMessage);
+    await sendMessage(newMessage);
   };
 
   const handleKeyDown = (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      handleSendMessage();
+      handleSubmit();
     }
   };
 
@@ -314,7 +417,7 @@ export const Chat = () => {
     clearTimeout(typingTimeoutRef.current);
     typingTimeoutRef.current = setTimeout(() => {
       socket.emit('stop_typing', convRoom);
-    }, 2000);
+    }, 1500);
   };
 
   const getConversationChannelType = (c) => {
@@ -352,35 +455,35 @@ export const Chat = () => {
     const role = user?.role;
     if (role === 'teacher') {
       return [
-        { id: 'all', label: 'All Channels', icon: Layers },
-        { id: 'student_teacher', label: 'Students', icon: GraduationCap, badgeLabel: 'Private from Parents' },
-        { id: 'parent_teacher', label: 'Parents', icon: Users, badgeLabel: 'Private from Students' },
-        { id: 'admin_teacher', label: 'Staff Room', icon: Building2, badgeLabel: 'Internal Staff' }
+        { id: 'all', label: 'All', icon: Layers },
+        { id: 'student_teacher', label: 'Students', icon: GraduationCap },
+        { id: 'parent_teacher', label: 'Parents', icon: Users },
+        { id: 'admin_teacher', label: 'Staff', icon: Building2 }
       ];
     }
     if (['super_admin', 'admin', 'principal'].includes(role)) {
       return [
-        { id: 'all', label: 'All Channels', icon: Layers },
-        { id: 'admin_teacher', label: 'Faculty & Staff', icon: Building2, badgeLabel: 'Staff Only' },
-        { id: 'admin_parent', label: 'Parents', icon: Users, badgeLabel: 'Direct Official' },
-        { id: 'admin_student', label: 'Students', icon: GraduationCap, badgeLabel: 'Student Desk' }
+        { id: 'all', label: 'All', icon: Layers },
+        { id: 'admin_teacher', label: 'Faculty', icon: Building2 },
+        { id: 'admin_parent', label: 'Parents', icon: Users },
+        { id: 'admin_student', label: 'Students', icon: GraduationCap }
       ];
     }
     if (role === 'parent') {
       return [
-        { id: 'all', label: 'All Channels', icon: Layers },
-        { id: 'parent_teacher', label: 'Teachers', icon: Users, badgeLabel: 'Student Cannot View' },
-        { id: 'admin_parent', label: 'School Admin', icon: Building2, badgeLabel: 'Official' }
+        { id: 'all', label: 'All', icon: Layers },
+        { id: 'parent_teacher', label: 'Teachers', icon: Users },
+        { id: 'admin_parent', label: 'Administration', icon: Building2 }
       ];
     }
     if (role === 'student') {
       return [
-        { id: 'all', label: 'All Channels', icon: Layers },
-        { id: 'student_teacher', label: 'My Teachers', icon: GraduationCap, badgeLabel: 'Parents Cannot View' },
-        { id: 'admin_student', label: 'Academic Support', icon: Building2, badgeLabel: 'Student Desk' }
+        { id: 'all', label: 'All', icon: Layers },
+        { id: 'student_teacher', label: 'Teachers', icon: GraduationCap },
+        { id: 'admin_student', label: 'Support Desk', icon: Building2 }
       ];
     }
-    return [{ id: 'all', label: 'All Channels', icon: Layers }];
+    return [{ id: 'all', label: 'All', icon: Layers }];
   };
 
   const getUnreadForChannel = (channelId) => {
@@ -392,13 +495,33 @@ export const Chat = () => {
       .reduce((acc, c) => acc + (c.unreadCount || 0), 0);
   };
 
-  const quickPrompts = [
-    { label: 'What is my attendance percentage?', lang: 'English' },
-    { label: 'How much fee balance is pending?', lang: 'English' },
-    { label: 'Is the school open tomorrow?', lang: 'English' },
-    { label: 'What homework assignments are due?', lang: 'English' },
-    { label: 'When do upcoming examinations start?', lang: 'English' }
-  ];
+  const getSuggestedQuestions = () => {
+    const role = user?.role;
+    if (['super_admin', 'admin', 'principal'].includes(role)) {
+      return [
+        'Total students aur teachers kitne hain?',
+        'Pending fees summary batao',
+        'Science exhibition kab hai?',
+        'Bus route aur driver details?'
+      ];
+    }
+    if (role === 'teacher') {
+      return [
+        'Kal school khula hai?',
+        'Aarav ki attendance kitni hai?',
+        'Naya notice kya hai?',
+        'Upcoming exams schedule?'
+      ];
+    }
+    return [
+      'Meri attendance kitni hai?',
+      'Fees kitni baaki hai?',
+      'Kal school khula hai?',
+      'Homework kya mila hai?'
+    ];
+  };
+
+  const suggestedQuestions = getSuggestedQuestions();
 
   const filteredConversations = conversations.filter((c) => {
     const channel = getConversationChannelType(c);
@@ -411,49 +534,46 @@ export const Chat = () => {
     return true;
   });
 
-  const activeChannelType = activeContact
-    ? getConversationChannelType({ user: activeContact })
-    : null;
+  const activeChannelType = activeContact ? getConversationChannelType({ user: activeContact }) : null;
+
+  const getPrivacyCaption = (type) => {
+    if (type === 'student_teacher') return 'Private Student–Teacher thread';
+    if (type === 'parent_teacher') return 'Confidential Parent–Teacher consultation';
+    if (type === 'admin_teacher') return 'Internal Faculty & Administration room';
+    if (type === 'admin_parent') return 'Official Parent–Administration desk';
+    if (type === 'admin_student') return 'Private Student Support thread';
+    return 'Private 1-on-1 conversation';
+  };
 
   return (
-    <div className="space-y-4 h-[calc(100vh-8.5rem)] flex flex-col">
-      {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+    <div className="h-[calc(100vh-5.75rem)] min-h-[540px] flex flex-col gap-3">
+      {/* Editorial Header */}
+      <div className="flex items-center justify-between gap-4 shrink-0 px-0.5">
         <div>
-          <h1 className="text-2xl font-extrabold text-gray-900 tracking-tight flex items-center gap-2">
-            <MessageSquare className="w-6 h-6 text-[#FF5E3A]" />
-            <span>Chat Room</span>
-          </h1>
-          <p className="text-xs text-gray-500 mt-0.5">
-            Strictly Private 1-on-1 Messaging (Student ↔ Teacher, Parent ↔ Teacher). Fully Isolated & Confidential.
+          <h1 className="text-xl sm:text-2xl font-bold text-slate-900 tracking-tight">Messages</h1>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Direct school desk &amp; private 1-on-1 messaging across faculty, parents, and students.
           </p>
         </div>
 
-        {/* Status & AI Multilingual Badges in DevSkill Orange Theme */}
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
-          <div className="whitespace-nowrap px-3.5 py-1.5 bg-[#FFF0EB] border border-[#FEEAE1] rounded-full text-xs font-bold text-[#FF5E3A] flex items-center gap-2 shadow-xs">
-            <span className="w-2 h-2 rounded-full bg-[#FF5E3A] animate-pulse" />
-            <span>Private Room Active</span>
-          </div>
-          <div className="whitespace-nowrap px-3.5 py-1.5 bg-[#FFF0EB] border border-[#FEEAE1] rounded-full text-xs font-bold text-[#FF5E3A] flex items-center gap-2 shadow-xs">
-            <Sparkles className="w-3.5 h-3.5 text-[#FF5E3A] animate-pulse" />
-            <span>Fast AI Multilingual Active</span>
-          </div>
+        <div className="hidden sm:flex items-center gap-2 text-xs text-slate-500 bg-white border border-slate-200/80 px-3 py-1.5 rounded-full shadow-2xs shrink-0">
+          <Lock className="w-3.5 h-3.5 text-[#FF5E3A]" />
+          <span className="font-medium text-slate-700">End-to-end role isolated</span>
         </div>
       </div>
 
-      {/* Main Messaging Container */}
-      <div className="flex-1 bg-white rounded-2xl border border-gray-200 shadow-xs overflow-hidden flex min-h-0">
-        {/* Left Sidebar: Conversations List */}
+      {/* Main Split Workspace */}
+      <div className="flex-1 bg-white rounded-2xl border border-slate-200/90 shadow-sm overflow-hidden flex min-h-0">
+        {/* Left Contacts Sidebar */}
         <div
-          className={`w-full sm:w-80 md:w-96 border-r border-gray-200 flex flex-col bg-gray-50/50 ${
+          className={`w-full sm:w-72 md:w-80 border-r border-slate-200/80 flex flex-col bg-slate-50/40 shrink-0 ${
             activeContact ? 'hidden sm:flex' : 'flex'
           }`}
         >
-          {/* Search Box */}
-          <div className="p-3.5 border-b border-gray-200">
+          {/* Search */}
+          <div className="p-3 border-b border-slate-200/80 bg-white shrink-0">
             <div className="relative">
-              <Search className="w-4 h-4 text-gray-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
               <input
                 type="text"
                 value={searchTerm}
@@ -461,47 +581,32 @@ export const Chat = () => {
                 title={SECURITY_PATTERNS.search.title}
                 maxLength={100}
                 onChange={(e) => setSearchTerm(sanitizeInputText(e.target.value))}
-                placeholder="Search contacts..."
-                className="w-full pl-9 pr-3 py-2 bg-white border border-gray-200 rounded-xl text-xs text-gray-900 placeholder-gray-400 focus:outline-none focus:border-gray-900"
+                placeholder="Search people..."
+                className="w-full pl-9 pr-3 py-2 bg-slate-50 border border-slate-200/80 rounded-xl text-xs text-slate-900 placeholder-slate-400 focus:outline-none focus:bg-white focus:border-[#FF5E3A] transition"
               />
             </div>
-          </div>
 
-          {/* Channel Selection Header & Tabs */}
-          <div className="p-3 border-b border-gray-200 bg-white">
-            <div className="flex items-center justify-between mb-2 px-0.5">
-              <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-800 flex items-center gap-1.5">
-                <ShieldCheck className="w-3.5 h-3.5 text-[#FF5E3A]" />
-                <span>Isolated Channels</span>
-              </span>
-              <span className="text-[10px] font-bold text-[#FF5E3A] bg-[#FFF0EB] px-2 py-0.5 rounded-full border border-[#FFD5C5]">
-                Private &amp; Secure
-              </span>
-            </div>
-
-            {/* Channel Tabs */}
-            <div className="flex flex-wrap gap-1.5">
+            {/* Clean Segmented Channel Filter */}
+            <div className="flex flex-wrap items-center gap-1 mt-2.5">
               {getChannelTabs().map((tab) => {
                 const IconComp = tab.icon;
                 const isActive = activeChannelFilter === tab.id;
                 const unread = getUnreadForChannel(tab.id);
-
                 return (
                   <button
                     key={tab.id}
                     type="button"
                     onClick={() => setActiveChannelFilter(tab.id)}
-                    className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                    className={`flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-semibold transition whitespace-nowrap cursor-pointer shrink-0 ${
                       isActive
-                        ? 'bg-[#0F172A] text-white shadow-xs'
-                        : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                        ? 'bg-[#0F172A] text-white'
+                        : 'text-slate-600 hover:bg-slate-100'
                     }`}
-                    title={tab.badgeLabel || tab.label}
                   >
-                    <IconComp className={`w-3.5 h-3.5 ${isActive ? 'text-[#FF5E3A]' : 'text-slate-500'}`} />
-                    <span className="text-[11px]">{tab.label}</span>
+                    <IconComp className={`w-3 h-3 ${isActive ? 'text-[#FF5E3A]' : 'text-slate-400'}`} />
+                    <span>{tab.label}</span>
                     {unread > 0 && (
-                      <span className="px-1.5 py-0.2 rounded-full text-[9px] font-black bg-[#FF5E3A] text-white">
+                      <span className="px-1.5 py-0.5 rounded-full text-[9px] font-bold bg-[#FF5E3A] text-white leading-none">
                         {unread}
                       </span>
                     )}
@@ -511,297 +616,141 @@ export const Chat = () => {
             </div>
           </div>
 
-          {/* Contacts List */}
-          <div className="flex-1 overflow-y-auto divide-y divide-gray-100">
-            {filteredConversations.length > 0 ? (
+          {/* Contact Rows */}
+          <div className="flex-1 overflow-y-auto divide-y divide-slate-100">
+            {loading ? (
+              <div className="p-6 text-center text-xs text-slate-400">Loading directory...</div>
+            ) : filteredConversations.length > 0 ? (
               filteredConversations.map((c) => {
                 const isSelected = activeContact?._id === c.user._id;
                 const isOnline = onlineUserIds.includes(c.user._id);
-                const cChannel = getConversationChannelType(c);
 
                 return (
                   <button
                     key={c.user._id}
+                    type="button"
                     onClick={() => selectConversation(c.user)}
-                    className={`w-full p-3.5 flex items-start gap-3 text-left transition cursor-pointer ${
-                      isSelected ? 'bg-white border-l-4 border-[#FF5E3A] shadow-xs' : 'hover:bg-gray-100/60'
+                    className={`w-full px-3.5 py-3 flex items-center gap-3 text-left transition cursor-pointer ${
+                      isSelected ? 'bg-white border-l-[3px] border-[#FF5E3A]' : 'hover:bg-white/80'
                     }`}
                   >
                     <div className="relative shrink-0">
-                      <img
-                        src={
-                          c.user.profileImage ||
-                          'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&auto=format&fit=crop&q=80'
-                        }
-                        alt={c.user.name}
-                        className="w-10 h-10 rounded-full object-cover border border-gray-200"
-                      />
+                      <ChatAvatar contact={c.user} sizeClass="w-10 h-10 text-xs" />
                       {isOnline && (
-                        <span className="absolute bottom-0 right-0 w-3 h-3 rounded-full bg-[#FF5E3A] border-2 border-white shadow-xs" />
+                        <span
+                          className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-white"
+                          title="Online"
+                        />
                       )}
                     </div>
 
                     <div className="flex-1 min-w-0">
-                      <div className="flex items-center justify-between mb-0.5">
-                        <span className="text-sm font-bold text-gray-900 truncate">{c.user.name}</span>
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[13px] font-semibold text-slate-900 truncate">{c.user.name}</span>
                         {c.unreadCount > 0 && (
-                          <span className="px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-[#FF5E3A] text-white">
+                          <span className="min-w-[18px] h-[18px] px-1 rounded-full text-[10px] font-bold bg-[#FF5E3A] text-white flex items-center justify-center shrink-0">
                             {c.unreadCount}
                           </span>
                         )}
                       </div>
 
-                      {/* Channel Privacy Tag */}
-                      <div className="my-1">
-                        {cChannel === 'student_teacher' && (
-                          <span className="inline-flex items-center gap-1 text-[9px] font-bold px-1.5 py-0.5 rounded bg-[#FFF0EB] text-[#FF5E3A] border border-[#FFD5C5]">
-                            <GraduationCap className="w-2.5 h-2.5" />
-                            <span>Student Channel (Parents Hidden)</span>
-                          </span>
-                        )}
-                        {cChannel === 'parent_teacher' && (
-                          <span className="inline-flex items-center gap-1 text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200">
-                            <Users className="w-2.5 h-2.5 text-amber-600" />
-                            <span>Parent Channel (Students Hidden)</span>
-                          </span>
-                        )}
-                        {cChannel === 'admin_teacher' && (
-                          <span className="inline-flex items-center gap-1 text-[9px] font-bold px-1.5 py-0.5 rounded bg-slate-900 text-white">
-                            <Building2 className="w-2.5 h-2.5 text-orange-400" />
-                            <span>Staff Room (Faculty &amp; Admin Only)</span>
-                          </span>
-                        )}
-                        {cChannel === 'admin_parent' && (
-                          <span className="inline-flex items-center gap-1 text-[9px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300">
-                            <Building2 className="w-2.5 h-2.5 text-amber-700" />
-                            <span>Admin-Parent (Private)</span>
-                          </span>
-                        )}
-                        {cChannel === 'admin_student' && (
-                          <span className="inline-flex items-center gap-1 text-[9px] font-bold px-1.5 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200">
-                            <GraduationCap className="w-2.5 h-2.5 text-blue-600" />
-                            <span>Student Desk (Private)</span>
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="flex items-center justify-between text-xs text-gray-500">
-                        <span className="text-[11px] capitalize text-gray-500 font-medium">
+                      <div className="flex items-center gap-1.5 text-[11px] text-slate-500 mt-0.5 truncate">
+                        <span className="capitalize font-medium text-slate-600 shrink-0">
                           {c.user.role?.replace('_', ' ')}
                         </span>
+                        <span className="text-slate-300">&bull;</span>
+                        <span className="truncate text-slate-400">
+                          {c.lastMessage ? c.lastMessage.replace(/\*\*|`/g, '') : 'Start conversation'}
+                        </span>
                       </div>
-                      <p className="text-xs text-gray-500 truncate mt-0.5">
-                        {c.lastMessage || 'No messages yet'}
-                      </p>
                     </div>
                   </button>
                 );
               })
             ) : (
-              <div className="p-8 text-center text-xs text-gray-400">
-                No eligible contacts found for this channel.
-              </div>
+              <div className="p-8 text-center text-xs text-slate-400">No contacts found.</div>
             )}
           </div>
         </div>
 
-        {/* Right Chat Area */}
+        {/* Right Conversation Thread */}
         {activeContact ? (
           <div className="flex-1 flex flex-col min-w-0 bg-white">
-            {/* Active Contact Header */}
-            <div className="p-4 border-b border-gray-200 flex items-center justify-between bg-white">
-              <div className="flex items-center gap-3">
+            {/* Clean Single-Line Header */}
+            <div className="px-4 py-3 border-b border-slate-200/80 flex items-center justify-between gap-3 bg-white shrink-0">
+              <div className="flex items-center gap-3 min-w-0">
                 <button
+                  type="button"
                   onClick={() => setActiveContact(null)}
-                  className="sm:hidden p-1.5 text-gray-500 hover:text-gray-900"
+                  className="sm:hidden p-1.5 -ml-1 text-slate-500 hover:text-slate-900 shrink-0"
+                  title="Back"
                 >
                   <ChevronLeft className="w-5 h-5" />
                 </button>
-                <div className="relative">
-                  <img
-                    src={
-                      activeContact.profileImage ||
-                      'https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=100&auto=format&fit=crop&q=80'
-                    }
-                    alt={activeContact.name}
-                    className="w-10 h-10 rounded-full object-cover border border-gray-200"
-                  />
+                <div className="relative shrink-0">
+                  <ChatAvatar contact={activeContact} sizeClass="w-9 h-9 text-xs" />
                   {onlineUserIds.includes(activeContact._id) && (
-                    <span className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-[#FF5E3A] border-2 border-white shadow-xs" />
+                    <span className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-white" />
                   )}
                 </div>
-                <div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="text-sm font-bold text-gray-900">{activeContact.name}</h3>
-                    {activeChannelType === 'student_teacher' && (
-                      <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md bg-[#FFF0EB] text-[#FF5E3A] border border-[#FFD5C5]">
-                        <GraduationCap className="w-3 h-3 text-[#FF5E3A]" />
-                        <span>Student Channel (Parents Hidden)</span>
-                      </span>
-                    )}
-                    {activeChannelType === 'parent_teacher' && (
-                      <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200">
-                        <Users className="w-3 h-3 text-amber-600" />
-                        <span>Parent Channel (Students Hidden)</span>
-                      </span>
-                    )}
-                    {activeChannelType === 'admin_teacher' && (
-                      <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md bg-slate-900 text-white border border-slate-700">
-                        <Building2 className="w-3 h-3 text-orange-400" />
-                        <span>Staff Room (Faculty &amp; Admin Only)</span>
-                      </span>
-                    )}
-                    {activeChannelType === 'admin_parent' && (
-                      <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md bg-amber-100 text-amber-900 border border-amber-300">
-                        <Building2 className="w-3 h-3 text-amber-700" />
-                        <span>Admin-Parent (Private)</span>
-                      </span>
-                    )}
-                    {activeChannelType === 'admin_student' && (
-                      <span className="inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-md bg-blue-50 text-blue-800 border border-blue-200">
-                        <GraduationCap className="w-3 h-3 text-blue-600" />
-                        <span>Student Desk (Private)</span>
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-2 text-xs mt-0.5">
-                    <span className="text-[11px] text-gray-500 capitalize font-medium">
-                      {activeContact.role?.replace('_', ' ')}
+                <div className="min-w-0">
+                  <h3 className="text-sm font-semibold text-slate-900 truncate leading-tight">
+                    {activeContact.name}
+                  </h3>
+                  <p className="text-[11px] text-slate-500 flex items-center gap-1.5 mt-0.5 truncate">
+                    <span className="capitalize">{activeContact.role?.replace('_', ' ')}</span>
+                    <span>&bull;</span>
+                    <span className={onlineUserIds.includes(activeContact._id) ? 'text-emerald-600 font-medium' : 'text-slate-400'}>
+                      {onlineUserIds.includes(activeContact._id) ? 'Online' : 'Available'}
                     </span>
-                    <span className="text-gray-300">&bull;</span>
-                    <span className={`text-[11px] font-bold ${
-                      onlineUserIds.includes(activeContact._id) ? 'text-[#FF5E3A]' : 'text-gray-400'
-                    }`}>
-                      {onlineUserIds.includes(activeContact._id) ? 'Online' : 'Offline'}
+                    <span className="hidden md:inline">&bull;</span>
+                    <span className="hidden md:inline text-slate-400 truncate">
+                      {getPrivacyCaption(activeChannelType)}
                     </span>
-                  </div>
+                  </p>
                 </div>
               </div>
 
-              {/* Channel Security Badge */}
-              <div className="hidden sm:flex items-center gap-1.5 px-3 py-1 bg-slate-100 border border-slate-200 rounded-full text-[11px] text-slate-700 font-bold">
-                <Lock className="w-3 h-3 text-[#FF5E3A]" />
-                <span>Isolated Channel</span>
+              <div className="flex items-center gap-2 shrink-0">
+                {messages.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleClearConversation}
+                    disabled={isClearing || isSubmitting}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-medium text-slate-500 hover:text-red-600 hover:bg-red-50/70 transition cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                    title="Clear conversation"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">{isClearing ? 'Clearing...' : 'Clear'}</span>
+                  </button>
+                )}
               </div>
             </div>
 
-            {/* Message Stream */}
-            <div className="flex-1 p-4 sm:p-6 overflow-y-auto space-y-4 bg-gray-50/40">
-              {/* Channel Privacy Banner */}
-              {activeChannelType === 'student_teacher' && (
-                <div className="p-3.5 rounded-xl bg-[#FFF0EB] border border-[#FFD5C5] text-slate-800 shadow-2xs flex items-start gap-3">
-                  <div className="w-7 h-7 rounded-lg bg-[#FF5E3A] text-white flex items-center justify-center shrink-0 shadow-xs">
-                    <GraduationCap className="w-4 h-4" />
-                  </div>
-                  <div className="text-xs">
-                    <div className="flex items-center gap-2">
-                      <span className="font-extrabold text-[#FF5E3A]">Student ↔ Teacher Private Academic Channel</span>
-                      <span className="px-2 py-0.5 rounded-full bg-white text-[#FF5E3A] text-[9px] font-black border border-[#FFD5C5]">
-                        PARENTS CANNOT VIEW
-                      </span>
-                    </div>
-                    <p className="text-slate-600 mt-0.5">
-                      This conversation is strictly confidential between the student and teacher. Parents have zero access to this chat.
-                    </p>
-                  </div>
-                </div>
-              )}
-
-              {activeChannelType === 'parent_teacher' && (
-                <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-slate-800 shadow-2xs flex items-start gap-3">
-                  <div className="w-7 h-7 rounded-lg bg-amber-600 text-white flex items-center justify-center shrink-0 shadow-xs">
-                    <Users className="w-4 h-4" />
-                  </div>
-                  <div className="text-xs">
-                    <div className="flex items-center gap-2">
-                      <span className="font-extrabold text-amber-900">Parent ↔ Teacher Consultation Channel</span>
-                      <span className="px-2 py-0.5 rounded-full bg-white text-amber-800 text-[9px] font-black border border-amber-300">
-                        STUDENTS CANNOT VIEW
-                      </span>
-                    </div>
-                    <p className="text-slate-600 mt-0.5">
-                      This consultation channel is strictly private between parent and faculty. Students have zero access to this chat.
-                    </p>
-                  </div>
-                </div>
-              )}
-
-              {activeChannelType === 'admin_teacher' && (
-                <div className="p-3.5 rounded-xl bg-[#0F172A] border border-slate-800 text-white shadow-sm flex items-start gap-3">
-                  <div className="w-7 h-7 rounded-lg bg-[#FF5E3A] text-white flex items-center justify-center shrink-0 shadow-xs">
-                    <Building2 className="w-4 h-4" />
-                  </div>
-                  <div className="text-xs">
-                    <div className="flex items-center gap-2">
-                      <span className="font-extrabold text-white">Faculty &amp; Administration Staff Room</span>
-                      <span className="px-2 py-0.5 rounded-full bg-[#FF5E3A]/20 text-[#FF5E3A] text-[9px] font-black border border-[#FF5E3A]/40">
-                        STAFF ONLY
-                      </span>
-                    </div>
-                    <p className="text-slate-300 mt-0.5">
-                      Internal communication for teaching staff and school leadership. Completely restricted from parents and students.
-                    </p>
-                  </div>
-                </div>
-              )}
-
-              {activeChannelType === 'admin_parent' && (
-                <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-slate-800 shadow-2xs flex items-start gap-3">
-                  <div className="w-7 h-7 rounded-lg bg-amber-600 text-white flex items-center justify-center shrink-0 shadow-xs">
-                    <Building2 className="w-4 h-4" />
-                  </div>
-                  <div className="text-xs">
-                    <div className="flex items-center gap-2">
-                      <span className="font-extrabold text-amber-900">Parent ↔ Administration Channel</span>
-                      <span className="px-2 py-0.5 rounded-full bg-white text-amber-800 text-[9px] font-black border border-amber-300">
-                        OFFICIAL DESK
-                      </span>
-                    </div>
-                    <p className="text-slate-600 mt-0.5">
-                      Official communication with school leadership. Students cannot view or access this conversation.
-                    </p>
-                  </div>
-                </div>
-              )}
-
-              {activeChannelType === 'admin_student' && (
-                <div className="p-3.5 rounded-xl bg-blue-50 border border-blue-200 text-slate-800 shadow-2xs flex items-start gap-3">
-                  <div className="w-7 h-7 rounded-lg bg-blue-600 text-white flex items-center justify-center shrink-0 shadow-xs">
-                    <GraduationCap className="w-4 h-4" />
-                  </div>
-                  <div className="text-xs">
-                    <div className="flex items-center gap-2">
-                      <span className="font-extrabold text-blue-900">Student ↔ Administration Support Channel</span>
-                      <span className="px-2 py-0.5 rounded-full bg-white text-blue-800 text-[9px] font-black border border-blue-300">
-                        STUDENT DESK
-                      </span>
-                    </div>
-                    <p className="text-slate-600 mt-0.5">
-                      Student support and guidance. Parents cannot view this student-admin consultation.
-                    </p>
-                  </div>
-                </div>
-              )}
-
+            {/* Clean Message History */}
+            <div className="flex-1 px-4 sm:px-6 py-4 overflow-y-auto space-y-3 bg-[#FAF9F7] min-h-0">
               {messages.length === 0 ? (
-                <div className="h-full flex flex-col items-center justify-center text-center text-gray-400 p-4">
-                  <div className="w-12 h-12 rounded-2xl bg-[#FFF0EB] border border-[#FEEAE1] flex items-center justify-center text-[#FF5E3A] mb-3">
-                    <Sparkles className="w-6 h-6 stroke-[1.8]" />
+                <div className="h-full flex flex-col items-center justify-center text-center max-w-md mx-auto px-4">
+                  <div className="w-11 h-11 rounded-2xl bg-[#FFF0EB] border border-[#FFD5C5] flex items-center justify-center text-[#FF5E3A] mb-3">
+                    <MessageSquare className="w-5 h-5" />
                   </div>
-                  <h4 className="text-sm font-bold text-slate-800">SchoolSphere AI Assistant Ready</h4>
-                  <p className="text-xs text-slate-500 max-w-sm mt-1">
-                    Ask any question about attendance, fees, homework, exams, or timings.
+                  <h4 className="text-sm font-semibold text-slate-900">
+                    Message {activeContact.name}
+                  </h4>
+                  <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+                    Ask about school schedules, attendance, pending fees, transport routes, notices, math, or any general topic.
                   </p>
 
-                  {/* Suggestions */}
-                  <div className="mt-4 flex flex-wrap gap-2 justify-center max-w-md">
-                    {quickPrompts.map((p, idx) => (
+                  <div className="mt-4 flex flex-wrap gap-1.5 justify-center">
+                    {suggestedQuestions.map((q, idx) => (
                       <button
                         key={idx}
-                        onClick={() => sendMessageWithAI(p.label)}
-                        className="px-3 py-1.5 rounded-full bg-white border border-slate-200 hover:border-[#FF5E3A] hover:text-[#FF5E3A] text-xs text-slate-700 shadow-2xs transition-colors cursor-pointer"
+                        type="button"
+                        disabled={isSubmitting}
+                        onClick={() => sendMessage(q)}
+                        className="px-3 py-1.5 rounded-full bg-white border border-slate-200 hover:border-[#FF5E3A] hover:text-[#FF5E3A] text-xs text-slate-700 transition cursor-pointer disabled:opacity-40"
                       >
-                        {p.label}
+                        {q}
                       </button>
                     ))}
                   </div>
@@ -820,124 +769,102 @@ export const Chat = () => {
                       <div className="relative max-w-[85%] sm:max-w-[75%]">
                         <div
                           dir={isRtl ? 'rtl' : 'ltr'}
-                          className={`p-3.5 rounded-2xl text-[13px] leading-relaxed transition-all ${
-                            isRtl ? 'font-sans' : ''
-                          } ${
+                          className={`px-3.5 py-2.5 rounded-2xl text-[13.5px] leading-relaxed ${
                             isMe
-                              ? 'bg-slate-900 text-white rounded-tr-xs shadow-xs'
-                              : 'bg-white text-slate-900 border border-slate-200 rounded-tl-xs shadow-xs'
+                              ? 'bg-[#0F172A] text-white rounded-br-sm'
+                              : 'bg-white text-slate-800 border border-slate-200/80 rounded-bl-sm shadow-2xs'
                           }`}
                         >
-                          <div className="whitespace-pre-line break-words">
-                            {msg.message}
-                          </div>
+                          <div className="whitespace-pre-line break-words">{renderFormattedText(msg.message)}</div>
                         </div>
 
-                        {/* Copy button on hover */}
                         {!isMe && msg.message && (
                           <button
+                            type="button"
                             onClick={() => handleCopyMessage(msg._id || index, msg.message)}
-                            className="absolute -right-7 top-2 opacity-0 group-hover:opacity-100 p-1 rounded-md bg-white border border-slate-200 text-slate-500 hover:text-slate-900 transition-opacity shadow-xs"
-                            title="Copy reply"
+                            className="absolute -right-7 top-1.5 opacity-0 group-hover:opacity-100 p-1 rounded-md bg-white border border-slate-200 text-slate-400 hover:text-slate-700 transition-opacity shadow-2xs cursor-pointer"
+                            title="Copy message"
                           >
                             {copiedId === (msg._id || index) ? (
-                              <Check className="w-3.5 h-3.5 text-[#FF5E3A]" />
+                              <Check className="w-3 h-3 text-[#FF5E3A]" />
                             ) : (
-                              <Copy className="w-3.5 h-3.5" />
+                              <Copy className="w-3 h-3" />
                             )}
                           </button>
                         )}
                       </div>
 
-                      <div className="flex items-center gap-1.5 text-[10px] text-gray-400 mt-1 px-1">
+                      <div className="flex items-center gap-1 text-[10px] text-slate-400 mt-1 px-1">
                         <span>{formatDateTime(msg.createdAt)}</span>
-                        {isMe && <CheckCheck className="w-3.5 h-3.5 text-[#FF5E3A]" />}
+                        {isMe && <CheckCheck className="w-3 h-3 text-[#FF5E3A]" />}
                       </div>
                     </div>
                   );
                 })
               )}
 
-              {/* Typing Indicator */}
               {isTyping && (
-                <div className="flex items-center gap-2 text-xs text-slate-500">
-                  <span className="flex gap-1 items-center px-3 py-1.5 bg-white border border-[#FEEAE1] rounded-full shadow-xs">
-                    <span className="w-1.5 h-1.5 rounded-full bg-[#FF5E3A] animate-bounce" />
-                    <span className="w-1.5 h-1.5 rounded-full bg-[#FF5E3A] animate-bounce [animation-delay:0.2s]" />
-                    <span className="w-1.5 h-1.5 rounded-full bg-[#FF5E3A] animate-bounce [animation-delay:0.4s]" />
-                  </span>
-                  <span className="text-[11px] font-medium text-slate-500 flex items-center gap-1">
-                    <Sparkles className="w-3 h-3 text-[#FF5E3A] animate-spin" />
-                    <span>AI Assistant checking school records...</span>
-                  </span>
+                <div className="flex items-start">
+                  <div className="px-3.5 py-2.5 rounded-2xl rounded-bl-sm bg-white border border-slate-200/80 shadow-2xs flex items-center gap-1">
+                    <span className="w-1.5 h-1.5 rounded-full bg-slate-400 animate-bounce" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-slate-400 animate-bounce [animation-delay:0.15s]" />
+                    <span className="w-1.5 h-1.5 rounded-full bg-slate-400 animate-bounce [animation-delay:0.3s]" />
+                  </div>
                 </div>
               )}
               <div ref={messagesEndRef} />
             </div>
 
-            {/* Quick Suggestions Strip */}
+            {/* Subtle Suggestion Strip */}
             {messages.length > 0 && (
-              <div className="px-4 py-1.5 bg-slate-50/80 border-t border-slate-100 flex items-center gap-2 overflow-x-auto text-[11px] text-slate-600 no-scrollbar">
-                <span className="font-semibold text-slate-400 shrink-0">Quick ask:</span>
-                {quickPrompts.map((p, idx) => (
+              <div className="px-4 py-1.5 bg-white border-t border-slate-100 flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0">
+                {suggestedQuestions.map((q, idx) => (
                   <button
                     key={idx}
                     type="button"
-                    onClick={() => sendMessageWithAI(p.label)}
-                    className="px-2.5 py-1 rounded-full bg-white border border-[#FEEAE1] hover:border-[#FF5E3A] hover:text-[#FF5E3A] text-slate-600 shrink-0 transition-colors cursor-pointer"
+                    disabled={isSubmitting}
+                    onClick={() => sendMessage(q)}
+                    className="px-2.5 py-1 rounded-full bg-slate-50 border border-slate-200/80 hover:border-[#FF5E3A]/60 hover:bg-[#FFF0EB]/50 hover:text-[#FF5E3A] text-[11px] text-slate-600 shrink-0 transition cursor-pointer disabled:opacity-40"
                   >
-                    {p.label}
+                    {q}
                   </button>
                 ))}
               </div>
             )}
 
-            {/* Input Bar & Privacy Lock Strip */}
-            <div className="border-t border-gray-200 bg-white">
-              <div className="px-4 py-1.5 bg-slate-50 border-b border-slate-100 flex items-center justify-between text-[11px] text-slate-500">
-                <span className="flex items-center gap-1.5 font-medium">
-                  <Lock className="w-3 h-3 text-[#FF5E3A]" />
-                  <span>
-                    {activeChannelType === 'student_teacher' && 'Private Student-Teacher Channel (Parents cannot view)'}
-                    {activeChannelType === 'parent_teacher' && 'Private Parent-Teacher Channel (Students cannot view)'}
-                    {activeChannelType === 'admin_teacher' && 'Faculty & Staff Room (Parents & Students cannot view)'}
-                    {activeChannelType === 'admin_parent' && 'Parent-Admin Official Channel (Students cannot view)'}
-                    {activeChannelType === 'admin_student' && 'Student-Admin Support Channel (Parents cannot view)'}
-                    {(!activeChannelType || activeChannelType === 'general') && 'End-to-End Isolated Channel'}
-                  </span>
-                </span>
-                <span className="text-[10px] font-mono text-slate-400">Strictly Isolated</span>
-              </div>
-
-              <form onSubmit={handleSendMessage} className="p-3.5 flex items-center gap-3">
+            {/* Sleek Editorial Input Bar */}
+            <div className="p-3 bg-white border-t border-slate-200/80 shrink-0">
+              <form
+                onSubmit={handleSubmit}
+                className="flex items-center gap-2 bg-slate-50 border border-slate-200/90 rounded-xl px-3 py-1.5 focus-within:bg-white focus-within:border-[#FF5E3A] focus-within:ring-2 focus-within:ring-[#FF5E3A]/10 transition"
+              >
                 <input
+                  ref={inputRef}
                   type="text"
                   value={newMessage}
-                  pattern="^[^<>]{1,500}$"
-                  title="Message must not contain HTML tags (< >)."
-                  maxLength={500}
+                  maxLength={2000}
                   onChange={handleTyping}
                   onKeyDown={handleKeyDown}
-                  placeholder={`Type your message or inquiry (e.g., "What is my attendance?", "Homework status?")...`}
-                  className="flex-1 px-4 py-2.5 bg-gray-50 border border-gray-200 rounded-xl text-xs text-gray-900 placeholder-gray-400 focus:outline-none focus:border-[#FF5E3A] focus:bg-white transition"
+                  placeholder={`Write a message to ${activeContact.name}...`}
+                  className="flex-1 bg-transparent py-1.5 text-[13px] text-slate-900 placeholder-slate-400 focus:outline-none"
                 />
                 <button
                   type="submit"
                   disabled={!newMessage.trim() || isSubmitting}
-                  className="p-2.5 bg-[#FF5E3A] hover:bg-[#E04826] text-white rounded-xl shadow-xs transition disabled:opacity-40 cursor-pointer"
-                  title="Send Message (Enter)"
+                  className="w-8 h-8 rounded-lg bg-[#FF5E3A] hover:bg-[#E84E2A] text-white flex items-center justify-center transition disabled:opacity-35 cursor-pointer shrink-0"
+                  title="Send"
                 >
-                  <Send className="w-4 h-4" />
+                  <Send className="w-3.5 h-3.5" />
                 </button>
               </form>
             </div>
           </div>
         ) : (
-          <div className="flex-1 hidden sm:flex flex-col items-center justify-center text-center p-8 text-gray-400 bg-white">
-            <MessageSquare className="w-12 h-12 mb-3 text-gray-300 stroke-[1.5]" />
-            <h3 className="text-base font-bold text-gray-800">No Chat Room Selected</h3>
-            <p className="text-xs text-gray-400 mt-1 max-w-sm">
-              Choose an eligible contact from the left list to enter a private 1-on-1 Chat Room session.
+          <div className="flex-1 hidden sm:flex flex-col items-center justify-center text-center p-8 text-slate-400 bg-white">
+            <MessageSquare className="w-10 h-10 mb-3 text-slate-300 stroke-[1.5]" />
+            <h3 className="text-sm font-semibold text-slate-800">Select a conversation</h3>
+            <p className="text-xs text-slate-400 mt-1 max-w-xs">
+              Choose a contact on the left to open a private conversation.
             </p>
           </div>
         )}
@@ -945,3 +872,5 @@ export const Chat = () => {
     </div>
   );
 };
+
+export default Chat;

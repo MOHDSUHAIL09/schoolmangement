@@ -2,8 +2,14 @@ import mongoose from 'mongoose';
 import Attendance from '../models/Attendance.js';
 import Student from '../models/Student.js';
 import User from '../models/User.js';
+import Teacher from '../models/Teacher.js';
+import { getIO } from '../config/socket.js';
 import { sendAttendanceNotification } from '../services/emailService.js';
 import { sendWhatsAppAttendanceNotification } from '../services/whatsappService.js';
+import {
+  notifyStudentArrivalPresent,
+  notifyStudentSchoolExit
+} from '../services/parentNotificationService.js';
 
 // @desc    Mark bulk attendance for a class
 // @route   POST /api/attendance/bulk
@@ -23,17 +29,45 @@ export const markBulkAttendance = async (req, res, next) => {
     const attendanceDate = new Date(date);
     attendanceDate.setHours(0, 0, 0, 0);
 
+    const nowTime = new Date().toLocaleTimeString('en-US', {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true
+    });
+
     const operations = records.map((rec) => ({
       updateOne: {
-        filter: { studentId: rec.studentId, date: attendanceDate },
+        filter: {
+          studentId: rec.studentId,
+          date: attendanceDate,
+          $or: [{ session: 'Daily' }, { session: { $exists: false } }]
+        },
         update: {
           $set: {
             classGrade,
             section,
             date: attendanceDate,
+            session: 'Daily',
             status: rec.status,
+            recognitionMethod: 'bulk',
             markedBy: req.user._id,
-            remarks: rec.remarks || ''
+            remarks: rec.remarks || '',
+            ...(['Present', 'Late'].includes(rec.status)
+              ? { checkInTime: rec.checkInTime || nowTime }
+              : {})
+          },
+          $push: {
+            auditHistory: {
+              action: 'Bulk Register Update',
+              previousStatus: '',
+              newStatus: rec.status,
+              method: 'bulk',
+              reason: rec.remarks || 'Class register saved',
+              changedBy: req.user._id,
+              changedByName: req.user.name,
+              changedByRole: req.user.role,
+              changedAt: new Date()
+            }
           }
         },
         upsert: true
@@ -41,6 +75,38 @@ export const markBulkAttendance = async (req, res, next) => {
     }));
 
     await Attendance.bulkWrite(operations);
+
+    try {
+      getIO().emit('attendance_updated', {
+        personType: 'student',
+        classGrade,
+        section,
+        date: attendanceDate,
+        count: records.length
+      });
+    } catch (_) {}
+
+    // Notify parents when student reaches school & is marked Present / Late
+    const presentRecords = records.filter((r) => r.status === 'Present' || r.status === 'Late');
+    if (presentRecords.length > 0) {
+      const presentIds = presentRecords.map((r) => r.studentId);
+      const presentStudents = await Student.find({ _id: { $in: presentIds } }).populate('parentIds', 'email phone name');
+      const statusMap = new Map(presentRecords.map((r) => [String(r.studentId), r]));
+
+      await Promise.all(
+        presentStudents.map((student) => {
+          const rec = statusMap.get(student._id.toString());
+          return notifyStudentArrivalPresent({
+            student,
+            attendanceDate,
+            checkInTime: rec?.checkInTime || nowTime,
+            status: rec?.status || 'Present',
+            classGrade,
+            section
+          });
+        })
+      );
+    }
 
     // Send notifications for any student marked Absent
     const absentRecords = records.filter((r) => r.status === 'Absent');
@@ -620,34 +686,372 @@ export const getStudentAttendanceSummary = async (req, res, next) => {
   }
 };
 
-// @desc    Get overall school attendance statistics (for Admin/Principal dashboard)
+// @desc    Get overall school attendance statistics & live divisional telemetry
 // @route   GET /api/attendance/stats/overview
-// @access  Private
+// @access  Private (Staff)
 export const getAttendanceOverview = async (req, res, next) => {
   try {
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
+    const now = new Date();
+    const startOfToday = new Date(now);
+    startOfToday.setHours(0, 0, 0, 0);
+    const endOfToday = new Date(now);
+    endOfToday.setHours(23, 59, 59, 999);
 
-    const todayRecords = await Attendance.find({ date: today });
-    const totalMarked = todayRecords.length;
-    const presentCount = todayRecords.filter((r) => r.status === 'Present').length;
-    const absentCount = todayRecords.filter((r) => r.status === 'Absent').length;
-    const lateCount = todayRecords.filter((r) => r.status === 'Late').length;
-    const leaveCount = todayRecords.filter((r) => r.status === 'Leave').length;
+    const ninetyDaysAgo = new Date(startOfToday);
+    ninetyDaysAgo.setDate(ninetyDaysAgo.getDate() - 90);
 
-    const overallPercentage = totalMarked > 0 ? Math.round((presentCount / totalMarked) * 100) : 95;
+    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+    const monthEnd = new Date(now.getFullYear(), now.getMonth() + 1, 0, 23, 59, 59, 999);
+
+    const [todayRecords, recentRecords, allStudents, allTeachers] = await Promise.all([
+      Attendance.find({ date: { $gte: startOfToday, $lte: endOfToday } }),
+      Attendance.find({ date: { $gte: ninetyDaysAgo, $lte: endOfToday } }).sort({ date: -1 }),
+      Student.find({ status: { $ne: 'Inactive' } }).select('name classGrade section rollNumber status'),
+      Teacher.find({ isActive: { $ne: false } }).select('name assignedClasses department status')
+    ]);
+
+    const summarize = (recs) => {
+      const working = recs.filter((r) => r.status !== 'Weekend');
+      const totalMarked = working.length;
+      const presentCount = working.filter((r) => r.status === 'Present').length;
+      const absentCount = working.filter((r) => r.status === 'Absent').length;
+      const lateCount = working.filter((r) => r.status === 'Late').length;
+      const leaveCount = working.filter((r) => r.status === 'Leave').length;
+      const overallPercentage = totalMarked > 0 ? Math.round(((presentCount + lateCount) / totalMarked) * 100) : 0;
+      return { totalMarked, presentCount, absentCount, lateCount, leaveCount, overallPercentage };
+    };
+
+    const todaySummary = summarize(todayRecords);
+
+    // Pick most recent marked date if today has no roll-call entries yet
+    let referenceRecords = todayRecords.filter((r) => r.status !== 'Weekend');
+    let referenceDate = startOfToday;
+    if (referenceRecords.length === 0 && recentRecords.length > 0) {
+      const latestNonWeekend = recentRecords.find((r) => r.status !== 'Weekend');
+      if (latestNonWeekend) {
+        const latestDayKey = new Date(latestNonWeekend.date).toISOString().slice(0, 10);
+        referenceDate = new Date(latestNonWeekend.date);
+        referenceRecords = recentRecords.filter(
+          (r) => r.status !== 'Weekend' && new Date(r.date).toISOString().slice(0, 10) === latestDayKey
+        );
+      }
+    }
+    const referenceSummary = summarize(referenceRecords);
+
+    // Build real 7d / 30d / 90d telemetry series
+    const nonWeekend = recentRecords.filter((r) => r.status !== 'Weekend');
+    const byDateMap = new Map();
+    nonWeekend.forEach((r) => {
+      const key = new Date(r.date).toISOString().slice(0, 10);
+      if (!byDateMap.has(key)) byDateMap.set(key, []);
+      byDateMap.get(key).push(r);
+    });
+
+    const sortedDateKeys = Array.from(byDateMap.keys()).sort();
+    const series7d = sortedDateKeys.slice(-7).map((key) => {
+      const d = new Date(key + 'T12:00:00');
+      const recs = byDateMap.get(key);
+      const attended = recs.filter((r) => r.status === 'Present' || r.status === 'Late').length;
+      const rate = recs.length > 0 ? Math.round((attended / recs.length) * 1000) / 10 : 0;
+      return {
+        name: d.toLocaleDateString('en-US', { weekday: 'short', day: 'numeric' }),
+        rate
+      };
+    });
+
+    // 30d grouped into 4 chronological buckets (up to last 28/30 days)
+    const thirtyDaysAgo = new Date(startOfToday);
+    thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 30);
+    const series30dBuckets = [[], [], [], []];
+    nonWeekend.forEach((r) => {
+      const rd = new Date(r.date);
+      if (rd >= thirtyDaysAgo) {
+        const diffDays = Math.floor((endOfToday - rd) / (1000 * 60 * 60 * 24));
+        const bucket = Math.min(3, Math.max(0, 3 - Math.floor(diffDays / 8)));
+        series30dBuckets[bucket].push(r);
+      }
+    });
+    const series30d = series30dBuckets
+      .map((recs, i) => {
+        if (recs.length === 0) return null;
+        const attended = recs.filter((r) => r.status === 'Present' || r.status === 'Late').length;
+        return { name: `Wk ${i + 1}`, rate: Math.round((attended / recs.length) * 1000) / 10 };
+      })
+      .filter(Boolean);
+
+    // 90d grouped by Month
+    const byMonthMap = new Map();
+    [...nonWeekend].reverse().forEach((r) => {
+      const d = new Date(r.date);
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+      if (!byMonthMap.has(key)) {
+        byMonthMap.set(key, { label: d.toLocaleDateString('en-US', { month: 'short' }), recs: [] });
+      }
+      byMonthMap.get(key).recs.push(r);
+    });
+    const series90d = Array.from(byMonthMap.values()).map((b) => {
+      const attended = b.recs.filter((r) => r.status === 'Present' || r.status === 'Late').length;
+      return {
+        name: b.label,
+        rate: b.recs.length > 0 ? Math.round((attended / b.recs.length) * 1000) / 10 : 0
+      };
+    });
+
+    const termAttended = nonWeekend.filter((r) => r.status === 'Present' || r.status === 'Late').length;
+    const termAverage = nonWeekend.length > 0 ? Math.round((termAttended / nonWeekend.length) * 1000) / 10 : 0;
+
+    // Group students by division (classGrade + section)
+    const getTeacherForClass = (classGrade, idx) => {
+      const matched = allTeachers.find((t) =>
+        Array.isArray(t.assignedClasses) && t.assignedClasses.some((c) => c === classGrade)
+      );
+      const t = matched || allTeachers[idx % Math.max(1, allTeachers.length)];
+      const name = t?.name || 'Assigned Faculty';
+      const parts = name.replace(/^(Dr\.|Prof\.|Professor|Mr\.|Mrs\.|Ms\.)\s+/i, '').trim().split(/\s+/);
+      const initials = parts.map((p) => p[0]).join('').slice(0, 2).toUpperCase() || 'FC';
+      return { name, initials };
+    };
+
+    const divisionMap = new Map();
+    allStudents.forEach((s) => {
+      const cg = s.classGrade || 'Unassigned';
+      const sec = s.section || 'A';
+      const key = `${cg}__${sec}`;
+      if (!divisionMap.has(key)) {
+        divisionMap.set(key, { classGrade: cg, section: sec, studentIds: new Set(), total: 0 });
+      }
+      const entry = divisionMap.get(key);
+      entry.total += 1;
+      entry.studentIds.add(s._id.toString());
+    });
+
+    const monthlyNonWeekend = nonWeekend.filter((r) => {
+      const d = new Date(r.date);
+      return d >= monthStart && d <= monthEnd;
+    });
+
+    const sortedDivKeys = Array.from(divisionMap.keys()).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+
+    const divisions = sortedDivKeys.map((key, idx) => {
+      const div = divisionMap.get(key);
+      const divRefRecs = referenceRecords.filter((r) => div.studentIds.has(r.studentId?.toString()));
+      const present = divRefRecs.filter((r) => r.status === 'Present').length;
+      const late = divRefRecs.filter((r) => r.status === 'Late').length;
+      const absent = divRefRecs.filter((r) => r.status === 'Absent').length;
+      const leave = divRefRecs.filter((r) => r.status === 'Leave').length;
+      const marked = divRefRecs.length;
+      const rate = marked > 0 ? Math.round(((present + late) / marked) * 100) : 0;
+      const faculty = getTeacherForClass(div.classGrade, idx);
+
+      // Monthly aggregate for Sheet3
+      const divMonthRecs = monthlyNonWeekend.filter((r) => div.studentIds.has(r.studentId?.toString()));
+      const mPresent = divMonthRecs.filter((r) => r.status === 'Present').length;
+      const mLate = divMonthRecs.filter((r) => r.status === 'Late').length;
+      const mAbsent = divMonthRecs.filter((r) => r.status === 'Absent').length;
+      const mRate = divMonthRecs.length > 0 ? Math.round(((mPresent + mLate) / divMonthRecs.length) * 100) : 0;
+
+      return {
+        name: `${div.classGrade} - Sec ${div.section}`,
+        classGrade: div.classGrade,
+        section: div.section,
+        teacher: faculty.name,
+        initials: faculty.initials,
+        total: div.total,
+        marked,
+        present,
+        late,
+        absent,
+        leave,
+        rate,
+        monthSessions: divMonthRecs.length,
+        monthPresent: mPresent,
+        monthAbsent: mAbsent,
+        monthRate: mRate
+      };
+    });
+
+    // Class-level summary for Sheet2: Class Breakdown
+    const classMap = new Map();
+    divisions.forEach((d) => {
+      if (!classMap.has(d.classGrade)) {
+        classMap.set(d.classGrade, {
+          name: d.classGrade,
+          teacher: d.teacher,
+          initials: d.initials,
+          total: 0,
+          marked: 0,
+          present: 0,
+          absent: 0,
+          late: 0
+        });
+      }
+      const c = classMap.get(d.classGrade);
+      c.total += d.total;
+      c.marked += d.marked;
+      c.present += d.present;
+      c.absent += d.absent;
+      c.late += d.late;
+    });
+    const classSummary = Array.from(classMap.values()).map((c) => ({
+      ...c,
+      rate: c.marked > 0 ? Math.round(((c.present + c.late) / c.marked) * 100) : 0
+    }));
+
+    // Recent absences for actionable dashboard alerts
+    const studentNameMap = new Map(allStudents.map((s) => [s._id.toString(), s]));
+    const recentAbsences = referenceRecords
+      .filter((r) => r.status === 'Absent')
+      .slice(0, 5)
+      .map((r) => {
+        const st = studentNameMap.get(r.studentId?.toString());
+        return {
+          studentId: r.studentId,
+          studentName: st?.name || 'Student',
+          classGrade: r.classGrade || st?.classGrade || '',
+          section: r.section || st?.section || '',
+          date: r.date,
+          remarks: r.remarks || 'Absent marked in register'
+        };
+      });
 
     res.status(200).json({
       success: true,
       data: {
-        date: today,
-        totalMarked,
-        presentCount,
-        absentCount,
-        lateCount,
-        leaveCount,
-        overallPercentage
+        date: startOfToday,
+        totalMarked: todaySummary.totalMarked,
+        presentCount: todaySummary.presentCount,
+        absentCount: todaySummary.absentCount,
+        lateCount: todaySummary.lateCount,
+        leaveCount: todaySummary.leaveCount,
+        overallPercentage: todaySummary.totalMarked > 0 ? todaySummary.overallPercentage : referenceSummary.overallPercentage,
+        referenceDate,
+        referenceSummary,
+        termAverage,
+        chartSeries: {
+          '7d': series7d,
+          '30d': series30d,
+          '90d': series90d
+        },
+        divisions,
+        classSummary,
+        recentAbsences
       }
+    });
+  } catch (err) {
+    next(err);
+  }
+};
+
+// @desc    Mark a student as checked out / leaving school and notify parents
+// @route   POST /api/attendance/checkout
+// @access  Private (Teacher / Admin / Principal)
+export const checkOutStudent = async (req, res, next) => {
+  try {
+    const { studentId, date, checkOutTime, remarks = '' } = req.body;
+
+    if (!studentId || !mongoose.Types.ObjectId.isValid(studentId)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Valid studentId is required.'
+      });
+    }
+
+    const student = await Student.findById(studentId).populate('parentIds', 'name email phone');
+    if (!student) {
+      return res.status(404).json({
+        success: false,
+        message: 'Student not found.'
+      });
+    }
+
+    const targetDate = date ? new Date(date) : new Date();
+    const startOfDay = new Date(targetDate);
+    startOfDay.setHours(0, 0, 0, 0);
+    const endOfDay = new Date(targetDate);
+    endOfDay.setHours(23, 59, 59, 999);
+
+    const formattedOutTime =
+      (typeof checkOutTime === 'string' && checkOutTime.trim()) ||
+      new Date().toLocaleTimeString('en-US', {
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: true
+      });
+
+    let attendance = await Attendance.findOne({
+      studentId: student._id,
+      date: { $gte: startOfDay, $lte: endOfDay }
+    }).sort({ createdAt: -1 });
+
+    if (attendance) {
+      attendance.checkOutTime = formattedOutTime;
+      if (remarks) attendance.remarks = remarks;
+      attendance.auditHistory.push({
+        action: 'School Exit Check-Out',
+        previousStatus: attendance.status,
+        newStatus: attendance.status,
+        method: attendance.recognitionMethod || 'manual',
+        reason: remarks || `Checked out at ${formattedOutTime}`,
+        changedBy: req.user._id,
+        changedByName: req.user.name,
+        changedByRole: req.user.role,
+        changedAt: new Date()
+      });
+      await attendance.save();
+    } else {
+      attendance = await Attendance.create({
+        studentId: student._id,
+        classGrade: student.classGrade,
+        section: student.section || 'A',
+        date: startOfDay,
+        session: 'Daily',
+        status: 'Present',
+        checkInTime: '08:30 AM',
+        checkOutTime: formattedOutTime,
+        recognitionMethod: 'manual',
+        markedBy: req.user._id,
+        createdBy: req.user._id,
+        remarks: remarks || `School exit recorded at ${formattedOutTime}`,
+        auditHistory: [
+          {
+            action: 'School Exit Check-Out',
+            previousStatus: '',
+            newStatus: 'Present',
+            method: 'manual',
+            reason: remarks || `Checked out at ${formattedOutTime}`,
+            changedBy: req.user._id,
+            changedByName: req.user.name,
+            changedByRole: req.user.role,
+            changedAt: new Date()
+          }
+        ]
+      });
+    }
+
+    try {
+      getIO().emit('attendance_updated', {
+        personType: 'student',
+        studentId: student._id,
+        classGrade: student.classGrade,
+        section: student.section,
+        date: attendance.date,
+        checkOutTime: formattedOutTime
+      });
+    } catch (_) {}
+
+    await notifyStudentSchoolExit({
+      student,
+      attendanceDate: attendance.date,
+      checkOutTime: formattedOutTime,
+      classGrade: student.classGrade,
+      section: student.section,
+      attendanceId: attendance._id
+    });
+
+    res.status(200).json({
+      success: true,
+      message: `${student.name} checked out at ${formattedOutTime}. Parent notification sent.`,
+      data: attendance
     });
   } catch (err) {
     next(err);

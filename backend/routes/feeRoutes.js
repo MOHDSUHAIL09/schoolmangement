@@ -13,14 +13,14 @@ const router = express.Router();
 
 router.use(protect);
 
-router.get('/stats/overview', getFeeStats);
+router.get('/stats/overview', authorizeRoles('super_admin', 'admin', 'principal', 'parent', 'student'), getFeeStats);
 
 router.route('/')
-  .get(getAllFees)
+  .get(authorizeRoles('super_admin', 'admin', 'principal', 'parent', 'student'), getAllFees)
   .post(authorizeRoles('super_admin', 'admin', 'principal'), createFee);
 
 router.route('/:id')
-  .get(getFeeById);
+  .get(authorizeRoles('super_admin', 'admin', 'principal', 'parent', 'student'), getFeeById);
 
 router.put('/:id/pay', authorizeRoles('super_admin', 'admin', 'principal', 'parent', 'student'), recordPayment);
 

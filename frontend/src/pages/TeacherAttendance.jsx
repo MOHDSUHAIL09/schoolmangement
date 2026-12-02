@@ -29,8 +29,10 @@ import {
   ArrowRight,
   ShieldCheck,
   BadgePercent,
-  Check
+  Check,
+  ScanFace
 } from 'lucide-react';
+import { Link } from 'react-router-dom';
 
 export const TeacherAttendance = () => {
   const { role } = useAuth();
@@ -262,7 +264,14 @@ export const TeacherAttendance = () => {
         </div>
 
         {/* Global Action Controls */}
-        <div className="flex items-center gap-2 self-start sm:self-auto">
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          <Link
+            to="/smart-attendance"
+            className="flex items-center gap-1.5 px-3.5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold rounded-xl shadow-xs transition"
+          >
+            <ScanFace className="w-4 h-4 text-cyan-400" />
+            <span>AI Face Check-In</span>
+          </Link>
           {activeTab === 'individual' && teacherHistory && (
             <button
               onClick={handleExportIndividual}

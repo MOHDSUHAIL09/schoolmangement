@@ -31,6 +31,11 @@ export const initSocket = (server) => {
       }
     });
 
+    // Return current online user IDs on explicit request
+    socket.on('get_online_users', () => {
+      socket.emit('online_users', Array.from(onlineUsers.keys()));
+    });
+
     // Join specific chat conversation room (strictly authorized)
     socket.on('join_chat', (room) => {
       if (!room || typeof room !== 'string') return;

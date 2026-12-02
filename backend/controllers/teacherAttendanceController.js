@@ -1,5 +1,6 @@
 import TeacherAttendance from '../models/TeacherAttendance.js';
 import User from '../models/User.js';
+import { getIO } from '../config/socket.js';
 
 // @desc    Get all teachers daily attendance for a specific date
 // @route   GET /api/teacher-attendance/daily
@@ -66,17 +67,33 @@ export const saveDailyAttendance = async (req, res, next) => {
           date: {
             $gte: new Date(new Date(date).setHours(0, 0, 0, 0)),
             $lte: new Date(new Date(date).setHours(23, 59, 59, 999))
-          }
+          },
+          $or: [{ session: 'Daily' }, { session: { $exists: false } }]
         },
         update: {
           $set: {
             teacherId: item.teacherId,
             date: targetDate,
+            session: 'Daily',
             status: item.status || 'Present',
             checkInTime: item.checkInTime || '08:00 AM',
             checkOutTime: item.checkOutTime || '03:30 PM',
+            recognitionMethod: 'manual',
             remarks: item.remarks || '',
             markedBy: req.user._id
+          },
+          $push: {
+            auditHistory: {
+              action: 'Faculty Register Update',
+              previousStatus: '',
+              newStatus: item.status || 'Present',
+              method: 'manual',
+              reason: item.remarks || 'Faculty daily register saved',
+              changedBy: req.user._id,
+              changedByName: req.user.name,
+              changedByRole: req.user.role,
+              changedAt: new Date()
+            }
           }
         },
         upsert: true
@@ -85,6 +102,13 @@ export const saveDailyAttendance = async (req, res, next) => {
 
     if (operations.length > 0) {
       await TeacherAttendance.bulkWrite(operations);
+      try {
+        getIO().emit('attendance_updated', {
+          personType: 'teacher',
+          date: targetDate,
+          count: records.length
+        });
+      } catch (_) {}
     }
 
     res.status(200).json({

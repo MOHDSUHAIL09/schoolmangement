@@ -4,7 +4,7 @@ import { useAuth } from '../context/AuthContext.jsx';
 import { useSchool } from '../context/SchoolContext.jsx';
 import { ChildSelector } from './ChildSelector.jsx';
 import { getRoleLabel, getRoleBadgeClass } from '../utils/formatters.js';
-import { noticeAPI } from '../services/api.js';
+import { noticeAPI, parentNotificationAPI } from '../services/api.js';
 import { getSocket } from '../services/socket.js';
 import {
   Menu,
@@ -28,8 +28,40 @@ export const Navbar = ({ setIsMobileOpen }) => {
   const [isNotifOpen, setIsNotifOpen] = useState(false);
   const [currentTime, setCurrentTime] = useState(new Date());
   const [liveNotices, setLiveNotices] = useState([]);
+  const [parentAlerts, setParentAlerts] = useState([]);
   const [unreadNoticesCount, setUnreadNoticesCount] = useState(0);
+  const [unreadParentCount, setUnreadParentCount] = useState(0);
   const [loadingNotices, setLoadingNotices] = useState(false);
+
+  const getParentAlertRoute = (category) => {
+    if (category === 'arrival_present' || category === 'school_exit' || category === 'attendance_absent') {
+      return '/attendance';
+    }
+    if (category === 'exam_notice' || category === 'result_notice') {
+      return '/exams';
+    }
+    if (category === 'fee_due_notice') {
+      return '/fees';
+    }
+    return '/notices';
+  };
+
+  const getParentAlertBadge = (category) => {
+    switch (category) {
+      case 'arrival_present':
+        return { label: 'School Arrival', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200' };
+      case 'school_exit':
+        return { label: 'School Exit', cls: 'bg-sky-50 text-sky-700 border-sky-200' };
+      case 'exam_notice':
+        return { label: 'Exam Notice', cls: 'bg-purple-50 text-purple-700 border-purple-200' };
+      case 'fee_due_notice':
+        return { label: 'Fee Due', cls: 'bg-amber-50 text-amber-700 border-amber-200' };
+      case 'result_notice':
+        return { label: 'Result Out', cls: 'bg-[#FFF0EB] text-[#FF5E3A] border-[#FEEAE1]' };
+      default:
+        return { label: 'Child Alert', cls: 'bg-[#FFF0EB] text-[#FF5E3A] border-[#FEEAE1]' };
+    }
+  };
 
   const playNoticeChime = () => {
     try {
@@ -70,9 +102,17 @@ export const Navbar = ({ setIsMobileOpen }) => {
   const fetchLiveNotices = async () => {
     try {
       setLoadingNotices(true);
-      const res = await noticeAPI.getAll();
-      if (res.success && Array.isArray(res.data)) {
-        setLiveNotices(res.data);
+      const requests = [noticeAPI.getAll()];
+      if (role === 'parent') {
+        requests.push(parentNotificationAPI.getAll({ limit: 15 }));
+      }
+      const [noticeRes, parentRes] = await Promise.all(requests);
+      if (noticeRes?.success && Array.isArray(noticeRes.data)) {
+        setLiveNotices(noticeRes.data);
+      }
+      if (parentRes?.success && Array.isArray(parentRes.data)) {
+        setParentAlerts(parentRes.data);
+        setUnreadParentCount(parentRes.unreadCount || 0);
       }
     } catch (err) {
       console.warn('Navbar notices fetch error:', err.message);
@@ -89,6 +129,7 @@ export const Navbar = ({ setIsMobileOpen }) => {
     };
 
     window.addEventListener('notice-published', handleNoticeUpdate);
+    window.addEventListener('parent-alerts-updated', handleNoticeUpdate);
 
     // Real-time socket event for instant notifications
     const socket = getSocket();
@@ -116,18 +157,43 @@ export const Navbar = ({ setIsMobileOpen }) => {
       }
     };
 
+    const onParentNotification = (alertDoc) => {
+      if (!alertDoc || role !== 'parent') return;
+      setParentAlerts((prev) => [alertDoc, ...prev.filter((a) => a._id !== alertDoc._id)]);
+      setUnreadParentCount((prev) => prev + 1);
+      playNoticeChime();
+
+      if (showToast) {
+        showToast(alertDoc.message, 'info', alertDoc.title || 'Child Alert');
+      }
+
+      if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted') {
+        try {
+          new Notification(alertDoc.title || 'Child Alert', {
+            body: alertDoc.message,
+            icon: '/graduate-student.jpg'
+          });
+        } catch {}
+      }
+    };
+
     if (socket) {
       socket.on('new_notice', onNewNotice);
+      socket.on('parent_notification', onParentNotification);
     }
 
     const interval = setInterval(fetchLiveNotices, 20000);
 
     return () => {
       window.removeEventListener('notice-published', handleNoticeUpdate);
-      if (socket) socket.off('new_notice', onNewNotice);
+      window.removeEventListener('parent-alerts-updated', handleNoticeUpdate);
+      if (socket) {
+        socket.off('new_notice', onNewNotice);
+        socket.off('parent_notification', onParentNotification);
+      }
       clearInterval(interval);
     };
-  }, []);
+  }, [role]);
 
   useEffect(() => {
     const timer = setInterval(() => setCurrentTime(new Date()), 1000);
@@ -151,21 +217,21 @@ export const Navbar = ({ setIsMobileOpen }) => {
         </button>
 
         {/* School Name & Live Academic Session */}
-        <div className="hidden md:flex items-center gap-3">
-          <span className="font-extrabold text-sm text-slate-900 tracking-tight flex items-center gap-2">
-            <span className="w-2 h-2 rounded-full bg-[#FF5E3A] animate-pulse" />
-            {settings.schoolName || 'SchoolSphere International Academy'}
+        <div className="hidden xl:flex items-center gap-3 min-w-0">
+          <span className="font-extrabold text-sm text-slate-900 tracking-tight flex items-center gap-2 whitespace-nowrap truncate max-w-[260px]">
+            <span className="w-2 h-2 rounded-full bg-[#FF5E3A] animate-pulse shrink-0" />
+            <span className="truncate">{settings.schoolName || 'SchoolSphere International Academy'}</span>
           </span>
           <span className="text-slate-300">|</span>
         </div>
 
-        <div className="hidden lg:flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#FFF0EB] border border-[#FEEAE1] text-xs text-[#7F240E]">
+        <div className="hidden lg:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#FFF0EB] border border-[#FEEAE1] text-xs text-[#7F240E] whitespace-nowrap shrink-0">
           <span className="text-[#FF5E3A] font-medium">Session:</span>
           <span className="font-bold">{settings.academicYear || '2026-2027'}</span>
         </div>
 
-        <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#FFF6F2] border border-[#FEEAE1] text-xs text-gray-600">
-          <Clock className="w-3.5 h-3.5 text-[#FF5E3A]" />
+        <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-xl bg-[#FFF6F2] border border-[#FEEAE1] text-xs text-gray-600 whitespace-nowrap shrink-0">
+          <Clock className="w-3.5 h-3.5 text-[#FF5E3A] shrink-0" />
           <span className="font-medium">
             {currentTime.toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' })}
           </span>
@@ -173,14 +239,14 @@ export const Navbar = ({ setIsMobileOpen }) => {
       </div>
 
       {/* Right Area: Child Selector (for Parent), Notifications & Profile */}
-      <div className="flex items-center gap-3 sm:gap-4">
+      <div className="flex items-center gap-2.5 sm:gap-3.5 shrink-0">
         {/* Public Landing Link */}
         <Link
           to="/"
-          className="hidden xl:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-50 hover:bg-[#FFF0EB] text-slate-700 hover:text-[#FF5E3A] border border-slate-200 hover:border-[#FEEAE1] text-xs font-semibold transition"
+          className="hidden xl:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-50 hover:bg-[#FFF0EB] text-slate-700 hover:text-[#FF5E3A] border border-slate-200 hover:border-[#FEEAE1] text-xs font-semibold transition whitespace-nowrap shrink-0"
           title="Visit Public School Landing Page"
         >
-          <Globe className="w-3.5 h-3.5 text-[#FF5E3A]" />
+          <Globe className="w-3.5 h-3.5 text-[#FF5E3A] shrink-0" />
           <span>Public Landing</span>
         </Link>
 
@@ -199,11 +265,11 @@ export const Navbar = ({ setIsMobileOpen }) => {
             title="School Notifications & Notices"
           >
             <Bell className="w-4 h-4 text-[#FF5E3A]" />
-            {unreadNoticesCount > 0 ? (
+            {(unreadNoticesCount + (role === 'parent' ? unreadParentCount : 0)) > 0 ? (
               <span className="absolute -top-1.5 -right-1.5 min-w-[18px] h-[18px] px-1 text-[10px] font-black text-white bg-[#FF5E3A] rounded-full shadow-sm flex items-center justify-center animate-bounce">
-                {unreadNoticesCount}
+                {unreadNoticesCount + (role === 'parent' ? unreadParentCount : 0)}
               </span>
-            ) : liveNotices.length > 0 ? (
+            ) : (liveNotices.length > 0 || parentAlerts.length > 0) ? (
               <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[#FF5E3A]" />
             ) : null}
           </button>
@@ -215,14 +281,83 @@ export const Navbar = ({ setIsMobileOpen }) => {
                 <div className="flex items-center justify-between pb-3 border-b border-[#FEEAE1]">
                   <div className="flex items-center gap-2">
                     <span className="w-2 h-2 rounded-full bg-[#FF5E3A] animate-pulse" />
-                    <h4 className="text-xs font-bold uppercase tracking-wider text-[#1E232F]">Notice Notifications</h4>
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-[#1E232F]">
+                      {role === 'parent' ? 'Child Alerts & Notices' : 'Notice Notifications'}
+                    </h4>
                   </div>
-                  <span className="text-[10px] font-bold text-[#FF5E3A] bg-[#FFF0EB] px-2.5 py-0.5 rounded-full border border-[#FEEAE1]">
-                    {liveNotices.length} Published
-                  </span>
+                  <div className="flex items-center gap-2">
+                    {role === 'parent' && unreadParentCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            await parentNotificationAPI.markAllRead();
+                            setParentAlerts((prev) => prev.map((a) => ({ ...a, isRead: true })));
+                            setUnreadParentCount(0);
+                            window.dispatchEvent(new CustomEvent('parent-alerts-updated'));
+                          } catch {}
+                        }}
+                        className="text-[10px] font-bold text-[#FF5E3A] hover:underline cursor-pointer"
+                      >
+                        Mark read
+                      </button>
+                    )}
+                    <span className="text-[10px] font-bold text-[#FF5E3A] bg-[#FFF0EB] px-2.5 py-0.5 rounded-full border border-[#FEEAE1]">
+                      {role === 'parent' ? `${parentAlerts.length} Alerts` : `${liveNotices.length} Published`}
+                    </span>
+                  </div>
                 </div>
 
-                <div className="py-3 space-y-2 text-xs max-h-80 overflow-y-auto">
+                <div className="py-3 space-y-2 text-xs max-h-96 overflow-y-auto">
+                  {role === 'parent' && parentAlerts.length > 0 && (
+                    <div className="space-y-2 pb-2 border-b border-[#FEEAE1]">
+                      <div className="text-[10px] font-extrabold uppercase tracking-wider text-[#FF5E3A] px-1">
+                        Child Activity, Exam, Result &amp; Fee Alerts
+                      </div>
+                      {parentAlerts.slice(0, 6).map((alert) => {
+                        const badge = getParentAlertBadge(alert.category);
+                        return (
+                          <Link
+                            key={alert._id}
+                            to={getParentAlertRoute(alert.category)}
+                            onClick={async () => {
+                              setIsNotifOpen(false);
+                              if (!alert.isRead) {
+                                try {
+                                  await parentNotificationAPI.markRead(alert._id);
+                                  setParentAlerts((prev) =>
+                                    prev.map((a) => (a._id === alert._id ? { ...a, isRead: true } : a))
+                                  );
+                                  setUnreadParentCount((c) => Math.max(0, c - 1));
+                                } catch {}
+                              }
+                            }}
+                            className={`block p-3 rounded-xl border transition text-left group ${
+                              alert.isRead
+                                ? 'bg-slate-50/70 border-slate-200 hover:border-[#FF5E3A]'
+                                : 'bg-[#FFF0EB]/80 border-[#FFD5C5] hover:border-[#FF5E3A]'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between text-[10px] mb-1 gap-2">
+                              <span className={`font-bold uppercase tracking-wider px-2 py-0.5 rounded-md border ${badge.cls}`}>
+                                {badge.label}
+                              </span>
+                              <span className="text-[#5A6272] font-medium shrink-0">
+                                {formatRelativeTime(alert.createdAt)}
+                              </span>
+                            </div>
+                            <p className="font-bold text-[#1E232F] group-hover:text-[#FF5E3A] transition line-clamp-1">
+                              {alert.title}
+                            </p>
+                            <p className="text-[#5A6272] text-[11px] mt-0.5 line-clamp-2">
+                              {alert.message}
+                            </p>
+                          </Link>
+                        );
+                      })}
+                    </div>
+                  )}
+
                   {loadingNotices && liveNotices.length === 0 ? (
                     <div className="p-4 text-center text-[#5A6272]">Loading notices...</div>
                   ) : liveNotices.length === 0 ? (

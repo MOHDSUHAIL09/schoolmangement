@@ -3,6 +3,7 @@ import Fee from '../models/Fee.js';
 import Student from '../models/Student.js';
 import { sendEmail, sendFeeReminder } from '../services/emailService.js';
 import { sendWhatsAppFeeReminder } from '../services/whatsappService.js';
+import { notifyParentsForFeeDue } from '../services/parentNotificationService.js';
 
 // @desc    Get all fees with filtering & pagination
 // @route   GET /api/fees
@@ -280,9 +281,12 @@ export const createFee = async (req, res, next) => {
     await fee.save();
     await fee.populate('studentId', 'name studentId rollNumber admissionNumber classGrade section profileImage');
 
-    // Notify parents via Email & WhatsApp (safely without breaking response)
+    // Notify parents via Parent Portal Notification, Email & WhatsApp (safely without breaking response)
     try {
       const populatedStudent = await Student.findById(student._id).populate('parentIds');
+      if (populatedStudent) {
+        await notifyParentsForFeeDue({ fee, student: populatedStudent });
+      }
       if (populatedStudent && Array.isArray(populatedStudent.parentIds)) {
         populatedStudent.parentIds.forEach((parent) => {
           if (parent?.email) {

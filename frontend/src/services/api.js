@@ -1,7 +1,7 @@
 import axios from 'axios';
 
 const api = axios.create({
-  baseURL: import.meta.env.VITE_API_URL || "https://schoolmangement-3.onrender.com/api",
+  baseURL: import.meta.env.VITE_API_URL || '/api',
   timeout: 30000,
   headers: {
     'Content-Type': 'application/json'
@@ -73,6 +73,7 @@ export const teacherAPI = {
 
 export const attendanceAPI = {
   markBulk: (data) => api.post('/attendance/bulk', data),
+  checkOut: (data) => api.post('/attendance/checkout', data),
   getByClass: (params) => api.get('/attendance/class', { params }),
   getStudentSummary: (studentId, params) => api.get(`/attendance/student/${studentId}`, { params }),
   getMonthly: (params) => api.get('/attendance/monthly', { params }),
@@ -138,7 +139,21 @@ export const payrollAPI = {
 export const chatAPI = {
   getConversations: () => api.get('/chat/conversations'),
   getMessages: (receiverId) => api.get(`/chat/messages/${receiverId}`),
-  sendMessage: (data) => api.post('/chat/messages', data)
+  sendMessage: (data) => api.post('/chat/messages', data),
+  clearMessages: (receiverId) => api.delete(`/chat/messages/${receiverId}`)
+};
+
+export const faceAttendanceAPI = {
+  getDashboard: (params) => api.get('/face-attendance/dashboard', { params }),
+  getProfiles: () => api.get('/face-attendance/profiles'),
+  enroll: (data) => api.post('/face-attendance/enroll', data),
+  deleteProfile: (personType, personId) => api.delete(`/face-attendance/profiles/${personType}/${personId}`),
+  recognize: (data) => api.post('/face-attendance/recognize', data),
+  markManual: (data) => api.post('/face-attendance/manual', data),
+  getHistory: (params) => api.get('/face-attendance/history', { params }),
+  auditEdit: (personType, recordId, data) => api.put(`/face-attendance/audit/${personType}/${recordId}`, data),
+  getSettings: () => api.get('/face-attendance/settings'),
+  updateSettings: (data) => api.put('/face-attendance/settings', data)
 };
 
 export const noticeAPI = {
@@ -147,6 +162,18 @@ export const noticeAPI = {
   create: (data) => api.post('/notices', data),
   update: (id, data) => api.put(`/notices/${id}`, data),
   delete: (id) => api.delete(`/notices/${id}`)
+};
+
+export const leaveApplicationAPI = {
+  getStudentInfo: () => api.get('/leave-applications/student-info'),
+  getAll: (params) => api.get('/leave-applications', { params }),
+  submit: (data) => api.post('/leave-applications', data)
+};
+
+export const parentNotificationAPI = {
+  getAll: (params) => api.get('/parent-notifications', { params }),
+  markRead: (id) => api.put(`/parent-notifications/${id}/read`),
+  markAllRead: () => api.put('/parent-notifications/read-all')
 };
 
 export const settingAPI = {

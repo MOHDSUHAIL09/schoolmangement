@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
-import { noticeAPI } from '../services/api.js';
+import { Link } from 'react-router-dom';
+import { noticeAPI, parentNotificationAPI } from '../services/api.js';
 import { useAuth } from '../context/AuthContext.jsx';
 import { useSchool } from '../context/SchoolContext.jsx';
 import { getSocket } from '../services/socket.js';
@@ -31,6 +32,46 @@ import {
   ShieldAlert
 } from 'lucide-react';
 
+const NOTICE_BANNER_PRESETS = [
+  { label: 'Holiday / Closed', url: '/images/notices/holiday-office-closed.jpg' },
+  { label: 'Science & STEM', url: '/images/notices/science-exhibition.jpg' },
+  { label: 'Examinations', url: '/features/exams.jpg' },
+  { label: 'Campus Notice', url: '/features/notices.jpg' },
+  { label: 'Transport / Bus', url: '/features/transport.jpg' }
+];
+
+const getRelevantNoticeImage = (notice) => {
+  const text = `${notice?.title || ''} ${notice?.type || ''}`.toLowerCase();
+  if (/holiday|closed|vacation|break|off\b/.test(text)) return '/images/notices/holiday-office-closed.jpg';
+  if (/science|exhibition|stem|lab|innovation|fair/.test(text)) return '/images/notices/science-exhibition.jpg';
+  if (/exam|test|assessment|result/.test(text)) return '/features/exams.jpg';
+  if (/bus|transport|route/.test(text)) return '/features/transport.jpg';
+  if (/fee|tuition|invoice/.test(text)) return '/features/fees.jpg';
+  if (/attendance|ptm|meeting/.test(text)) return '/features/attendance.jpg';
+  return '/features/notices.jpg';
+};
+
+const NoticeBannerImage = ({ notice, className }) => {
+  const fallbackSrc = getRelevantNoticeImage(notice);
+  const initialSrc = notice?.imageUrl?.trim() ? notice.imageUrl.trim() : fallbackSrc;
+  const [src, setSrc] = useState(initialSrc);
+
+  useEffect(() => {
+    setSrc(notice?.imageUrl?.trim() ? notice.imageUrl.trim() : getRelevantNoticeImage(notice));
+  }, [notice?.imageUrl, notice?.title, notice?.type]);
+
+  return (
+    <img
+      src={src}
+      alt={notice?.title || 'School notice'}
+      onError={() => {
+        if (src !== fallbackSrc) setSrc(fallbackSrc);
+      }}
+      className={className}
+    />
+  );
+};
+
 export const Notices = () => {
   const { user, role } = useAuth();
   const { showToast } = useSchool();
@@ -41,6 +82,12 @@ export const Notices = () => {
   const [notices, setNotices] = useState([]);
   const [loading, setLoading] = useState(true);
   const [recentAlertNotice, setRecentAlertNotice] = useState(null);
+
+  // Parent / Father live alerts (arrival/present, school exit, exam, result, fee due)
+  const [parentAlerts, setParentAlerts] = useState([]);
+  const [parentUnreadCount, setParentUnreadCount] = useState(0);
+  const [loadingParentAlerts, setLoadingParentAlerts] = useState(false);
+  const [parentCategory, setParentCategory] = useState('all');
 
   // Modals State
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -61,9 +108,12 @@ export const Notices = () => {
 
   useEffect(() => {
     fetchNotices();
-  }, [activeTab]);
+    if (role === 'parent') {
+      fetchParentAlerts();
+    }
+  }, [activeTab, role]);
 
-  // Real-time socket listener for incoming notices
+  // Real-time socket listener for incoming notices & parent alerts
   useEffect(() => {
     const socket = getSocket();
     if (!socket) return;
@@ -74,12 +124,54 @@ export const Notices = () => {
       setRecentAlertNotice(incomingNotice);
     };
 
+    const handleIncomingParentAlert = (incomingAlert) => {
+      if (!incomingAlert || role !== 'parent') return;
+      setParentAlerts((prev) => [incomingAlert, ...prev.filter((a) => a._id !== incomingAlert._id)]);
+      setParentUnreadCount((c) => c + 1);
+    };
+
     socket.on('new_notice', handleIncomingNotice);
+    socket.on('parent_notification', handleIncomingParentAlert);
 
     return () => {
       socket.off('new_notice', handleIncomingNotice);
+      socket.off('parent_notification', handleIncomingParentAlert);
     };
-  }, []);
+  }, [role]);
+
+  const fetchParentAlerts = async () => {
+    setLoadingParentAlerts(true);
+    try {
+      const res = await parentNotificationAPI.getAll({ limit: 40 });
+      if (res?.success) {
+        setParentAlerts(res.data || []);
+        setParentUnreadCount(res.unreadCount || 0);
+      }
+    } catch {
+      // ignore silently
+    } finally {
+      setLoadingParentAlerts(false);
+    }
+  };
+
+  const handleMarkParentAlertRead = async (id) => {
+    try {
+      const res = await parentNotificationAPI.markRead(id);
+      setParentAlerts((prev) => prev.map((a) => (a._id === id ? { ...a, isRead: true } : a)));
+      setParentUnreadCount(res?.unreadCount ?? Math.max(0, parentUnreadCount - 1));
+      window.dispatchEvent(new CustomEvent('parent-alerts-updated'));
+    } catch {}
+  };
+
+  const handleMarkAllParentAlertsRead = async () => {
+    try {
+      await parentNotificationAPI.markAllRead();
+      setParentAlerts((prev) => prev.map((a) => ({ ...a, isRead: true })));
+      setParentUnreadCount(0);
+      window.dispatchEvent(new CustomEvent('parent-alerts-updated'));
+      showToast('All child notifications marked as read.', 'success');
+    } catch {}
+  };
 
   const fetchNotices = async () => {
     setLoading(true);
@@ -218,6 +310,154 @@ export const Notices = () => {
           </button>
         )}
       </div>
+
+      {/* ======================================================== */}
+      {/* 1B. FATHER / PARENT LIVE CHILD ALERTS PANEL              */}
+      {/* ======================================================== */}
+      {role === 'parent' && (
+        <div className="bg-white rounded-3xl p-5 sm:p-6 border border-[#FEEAE1] shadow-xs space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#FEEAE1]">
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="w-2.5 h-2.5 rounded-full bg-[#FF5E3A] animate-pulse" />
+                <h2 className="text-base sm:text-lg font-extrabold text-[#1E232F]">
+                  Child Alerts &amp; Parent Notifications
+                </h2>
+                {parentUnreadCount > 0 && (
+                  <span className="px-2.5 py-0.5 rounded-full bg-[#FF5E3A] text-white text-[10px] font-black">
+                    {parentUnreadCount} Unread
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-[#5A6272] mt-0.5">
+                Instant alerts when your child reaches school &amp; is marked Present, leaves school, has an upcoming Exam, Result is declared, or Fee due date approaches.
+              </p>
+            </div>
+
+            {parentUnreadCount > 0 && (
+              <button
+                type="button"
+                onClick={handleMarkAllParentAlertsRead}
+                className="px-3.5 py-2 rounded-xl bg-[#FFF0EB] hover:bg-[#FF5E3A] text-[#FF5E3A] hover:text-white border border-[#FEEAE1] text-xs font-bold transition cursor-pointer shrink-0 self-start sm:self-auto"
+              >
+                Mark All Read
+              </button>
+            )}
+          </div>
+
+          {/* Category filter pills */}
+          <div className="flex items-center gap-2 overflow-x-auto pb-1">
+            {[
+              { id: 'all', label: 'All Alerts' },
+              { id: 'arrival_present', label: 'Reached School / Present' },
+              { id: 'school_exit', label: 'School Exit' },
+              { id: 'exam_notice', label: 'Exam Notices' },
+              { id: 'result_notice', label: 'Result Out' },
+              { id: 'fee_due_notice', label: 'Fee Due Reminders' }
+            ].map((cat) => (
+              <button
+                key={cat.id}
+                type="button"
+                onClick={() => setParentCategory(cat.id)}
+                className={`whitespace-nowrap px-3.5 py-1.5 rounded-xl text-xs font-bold border transition cursor-pointer ${
+                  parentCategory === cat.id
+                    ? 'bg-[#FF5E3A] text-white border-[#FF5E3A] shadow-xs'
+                    : 'bg-[#FFF6F2] text-[#5A6272] border-[#FEEAE1] hover:text-[#1E232F]'
+                }`}
+              >
+                {cat.label}
+              </button>
+            ))}
+          </div>
+
+          {loadingParentAlerts ? (
+            <div className="py-6 text-center text-xs text-[#5A6272]">Loading child notifications...</div>
+          ) : (
+            (() => {
+              const visibleAlerts =
+                parentCategory === 'all'
+                  ? parentAlerts
+                  : parentAlerts.filter((a) => a.category === parentCategory);
+
+              if (visibleAlerts.length === 0) {
+                return (
+                  <div className="p-6 rounded-2xl bg-[#FFF6F2] border border-dashed border-[#FFD5C5] text-center text-xs text-[#5A6272]">
+                    No notifications in this category yet. Real-time alerts will appear here automatically.
+                  </div>
+                );
+              }
+
+              const badgeStyles = {
+                arrival_present: { label: 'Reached School • Present', cls: 'bg-emerald-50 text-emerald-700 border-emerald-200', link: '/attendance' },
+                school_exit: { label: 'Left School • Check-Out', cls: 'bg-sky-50 text-sky-700 border-sky-200', link: '/attendance' },
+                exam_notice: { label: 'Exam Schedule Notice', cls: 'bg-purple-50 text-purple-700 border-purple-200', link: '/exams' },
+                result_notice: { label: 'Result Declared', cls: 'bg-[#FFF0EB] text-[#FF5E3A] border-[#FEEAE1]', link: '/exams' },
+                fee_due_notice: { label: 'Fee Due Reminder', cls: 'bg-amber-50 text-amber-700 border-amber-200', link: '/fees' }
+              };
+
+              return (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 max-h-[380px] overflow-y-auto pr-1">
+                  {visibleAlerts.map((alert) => {
+                    const meta = badgeStyles[alert.category] || {
+                      label: 'Parent Alert',
+                      cls: 'bg-[#FFF0EB] text-[#FF5E3A] border-[#FEEAE1]',
+                      link: '/dashboard'
+                    };
+                    return (
+                      <div
+                        key={alert._id}
+                        className={`p-4 rounded-2xl border transition flex flex-col justify-between gap-2.5 ${
+                          alert.isRead
+                            ? 'bg-slate-50/70 border-slate-200'
+                            : 'bg-[#FFF6F2] border-[#FFD5C5] shadow-xs'
+                        }`}
+                      >
+                        <div>
+                          <div className="flex items-center justify-between gap-2 mb-1.5">
+                            <span className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border ${meta.cls}`}>
+                              {meta.label}
+                            </span>
+                            <span className="text-[10px] text-[#5A6272] font-medium">
+                              {formatDate(alert.createdAt)}
+                              {alert.eventTime ? ` • ${alert.eventTime}` : ''}
+                            </span>
+                          </div>
+                          <h4 className="text-xs sm:text-sm font-extrabold text-[#1E232F]">
+                            {alert.title}
+                          </h4>
+                          <p className="text-xs text-[#5A6272] mt-1 leading-relaxed">
+                            {alert.message}
+                          </p>
+                        </div>
+
+                        <div className="flex items-center justify-between pt-2 border-t border-[#FEEAE1] text-[11px]">
+                          <Link
+                            to={meta.link}
+                            className="font-bold text-[#FF5E3A] hover:text-[#E04826]"
+                          >
+                            Open Details &rarr;
+                          </Link>
+                          {!alert.isRead ? (
+                            <button
+                              type="button"
+                              onClick={() => handleMarkParentAlertRead(alert._id)}
+                              className="px-2.5 py-0.5 rounded-lg bg-white border border-[#FEEAE1] text-[#1E232F] hover:border-[#FF5E3A] font-bold cursor-pointer"
+                            >
+                              Mark Read
+                            </button>
+                          ) : (
+                            <span className="text-emerald-700 font-semibold">Read</span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })()
+          )}
+        </div>
+      )}
 
       {/* ======================================================== */}
       {/* 2. REAL-TIME JUST-PUBLISHED NOTIFICATION BANNER         */}
@@ -439,17 +679,14 @@ export const Notices = () => {
                 key={n._id}
                 className="bg-white rounded-3xl border border-[#FEEAE1] hover:border-[#FF5E3A] shadow-xs hover:shadow-xl hover:shadow-[#FF5E3A]/5 transition-all duration-300 flex flex-col justify-between overflow-hidden group"
               >
-                {/* Notice Image (if attached) */}
-                {n.imageUrl && (
-                  <div className="h-44 w-full relative overflow-hidden bg-slate-100 shrink-0">
-                    <img
-                      src={n.imageUrl}
-                      alt={n.title}
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
-                    />
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent pointer-events-none" />
-                  </div>
-                )}
+                {/* Notice Banner Image (custom or relevant topic fallback) */}
+                <div className="h-44 w-full relative overflow-hidden bg-slate-100 shrink-0">
+                  <NoticeBannerImage
+                    notice={n}
+                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent pointer-events-none" />
+                </div>
 
                 {/* Notice Content */}
                 <div className="p-5 sm:p-6 flex-1 flex flex-col justify-between space-y-4">
@@ -550,16 +787,13 @@ export const Notices = () => {
           maxWidth="max-w-2xl"
         >
           <div className="space-y-5">
-            {/* Image (if present) */}
-            {selectedNotice.imageUrl && (
-              <div className="h-60 w-full rounded-2xl overflow-hidden relative border border-[#FEEAE1]">
-                <img
-                  src={selectedNotice.imageUrl}
-                  alt={selectedNotice.title}
-                  className="w-full h-full object-cover"
-                />
-              </div>
-            )}
+            {/* Banner Image */}
+            <div className="h-60 w-full rounded-2xl overflow-hidden relative border border-[#FEEAE1]">
+              <NoticeBannerImage
+                notice={selectedNotice}
+                className="w-full h-full object-cover"
+              />
+            </div>
 
             {/* Badges & Publication Info */}
             <div className="space-y-2">
@@ -711,19 +945,33 @@ export const Notices = () => {
             />
           </div>
 
-          {/* Optional Image URL */}
-          <div>
-            <label className="block text-xs font-bold text-[#1E232F] uppercase tracking-wider mb-1.5">
-              Optional Image Link (Banner or Photo)
+          {/* Optional Image URL or Quick Relevant Banner */}
+          <div className="space-y-2">
+            <label className="block text-xs font-bold text-[#1E232F] uppercase tracking-wider">
+              Banner Image (Quick Preset or URL)
             </label>
+            <div className="flex flex-wrap gap-1.5">
+              {NOTICE_BANNER_PRESETS.map((preset) => (
+                <button
+                  key={preset.url}
+                  type="button"
+                  onClick={() => setFormData({ ...formData, imageUrl: preset.url })}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold border transition cursor-pointer ${
+                    formData.imageUrl === preset.url
+                      ? 'bg-[#FF5E3A] text-white border-[#FF5E3A]'
+                      : 'bg-[#FFF6F2] text-[#1E232F] border-[#FEEAE1] hover:border-[#FF5E3A]'
+                  }`}
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
             <input
-              type="url"
+              type="text"
               value={formData.imageUrl}
-              pattern="https?://[a-zA-Z0-9.\-]+(:[0-9]+)?(/.*)?"
-              title="Must be a valid URL starting with http:// or https://"
               maxLength={400}
               onChange={(e) => setFormData({ ...formData, imageUrl: e.target.value.trim() })}
-              placeholder="https://images.unsplash.com/... (optional)"
+              placeholder="/images/notices/holiday-office-closed.jpg or https://..."
               className="w-full px-4 py-2.5 bg-[#FFF6F2] border border-[#FEEAE1] rounded-xl text-xs text-[#1E232F] focus:outline-none focus:border-[#FF5E3A] focus:bg-white transition"
             />
           </div>

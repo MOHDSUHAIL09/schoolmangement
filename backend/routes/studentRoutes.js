@@ -15,16 +15,16 @@ const router = express.Router();
 
 router.use(protect);
 
-router.get('/my-children', authorizeRoles('parent', 'super_admin', 'principal'), getMyChildren);
+router.get('/my-children', authorizeRoles('parent', 'super_admin', 'admin', 'principal'), getMyChildren);
 router.get('/classes-meta', getClassesMeta);
 
 router.route('/')
   .get(getAllStudents)
-  .post(authorizeRoles('super_admin', 'principal'), createStudent);
+  .post(authorizeRoles('super_admin', 'admin', 'principal'), createStudent);
 
 router.route('/:id')
   .get(getStudentById)
-  .put(authorizeRoles('super_admin', 'principal', 'teacher'), updateStudent)
-  .delete(authorizeRoles('super_admin'), deleteStudent);
+  .put(authorizeRoles('super_admin', 'admin', 'principal', 'teacher'), updateStudent)
+  .delete(authorizeRoles('super_admin', 'admin', 'principal'), deleteStudent);
 
 export default router;

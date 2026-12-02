@@ -32,7 +32,13 @@ export const getAllHomework = async (req, res, next) => {
       }
     } else if (req.user.role === 'student') {
       if (!classGrade) {
-        const student = await Student.findOne({ userId: req.user._id });
+        let student = await Student.findOne({ userId: req.user._id });
+        if (!student && req.user.email) {
+          student = await Student.findOne({ email: req.user.email.toLowerCase() });
+        }
+        if (!student && req.user.name) {
+          student = await Student.findOne({ name: req.user.name });
+        }
         if (student) {
           query.classGrade = student.classGrade;
         }

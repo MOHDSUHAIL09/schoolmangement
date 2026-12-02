@@ -8,6 +8,10 @@ import {
   identifyWeakSubjectsAndTopics
 } from '../services/aiExamService.js';
 import { sendExamNotification } from '../services/emailService.js';
+import {
+  notifyParentsForExam,
+  notifyParentsForResult
+} from '../services/parentNotificationService.js';
 
 // Helper: Calculate standard academic letter grade
 export const calculateGrade = (percentage) => {
@@ -44,7 +48,13 @@ export const getAllExams = async (req, res, next) => {
       }
     } else if (req.user.role === 'student') {
       if (!classGrade || classGrade === 'All') {
-        const student = await Student.findOne({ userId: req.user._id });
+        let student = await Student.findOne({ userId: req.user._id });
+        if (!student && req.user.email) {
+          student = await Student.findOne({ email: req.user.email.toLowerCase() });
+        }
+        if (!student && req.user.name) {
+          student = await Student.findOne({ name: req.user.name });
+        }
         if (student) {
           query.classGrade = student.classGrade;
         }
@@ -198,8 +208,9 @@ export const createExam = async (req, res, next) => {
       status: 'Published'
     });
 
-    // Notify parents in background
+    // Notify parents in background (Email + Parent Portal Live Notification)
     try {
+      await notifyParentsForExam(exam);
       const students = await Student.find({ classGrade }).populate('parentIds');
       students.forEach((student) => {
         student.parentIds?.forEach((parent) => {
@@ -296,6 +307,12 @@ export const submitExam = async (req, res, next) => {
 
     await exam.save();
 
+    await notifyParentsForResult({
+      exam,
+      studentId: targetStudentId,
+      submission: submissionRecord
+    });
+
     res.status(200).json({
       success: true,
       message: 'Exam submitted successfully',
@@ -374,6 +391,21 @@ export const recordMarks = async (req, res, next) => {
     });
 
     await exam.save();
+
+    // Notify parents for each student whose exam result/marks were recorded
+    await Promise.all(
+      marksEntries.map((entry) => {
+        const sub = exam.submissions.find(
+          (s) => s.studentId?.toString() === entry.studentId?.toString()
+        );
+        if (!sub) return Promise.resolve();
+        return notifyParentsForResult({
+          exam,
+          studentId: entry.studentId,
+          submission: sub
+        });
+      })
+    );
 
     const updatedExam = await Exam.findById(exam._id)
       .populate('createdBy', 'name email')

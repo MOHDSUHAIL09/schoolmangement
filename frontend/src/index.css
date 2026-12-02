@@ -57,6 +57,15 @@
   background: #E84E2A;
 }
 
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
 /* Subtle Warm Dot Grid Background */
 .aqua-dots-bg,
 .warm-dots-bg {

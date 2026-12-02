@@ -39,8 +39,11 @@ import {
   AlertTriangle,
   LayoutGrid,
   TableProperties,
-  ArrowRight
+  ArrowRight,
+  ScanFace,
+  LogOut
 } from 'lucide-react';
+import { Link } from 'react-router-dom';
 
 const ALL_CLASSES = [
   'Class 1', 'Class 2', 'Class 3', 'Class 4', 'Class 5', 'Class 6',
@@ -379,6 +382,20 @@ export const Attendance = () => {
       showToast(err.message, 'error', 'Saving Failed');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleStudentCheckOut = async (student) => {
+    try {
+      const res = await attendanceAPI.checkOut({
+        studentId: student._id,
+        date
+      });
+      if (res.success) {
+        showToast(res.message || `${student.name} checked out. Parent notified!`, 'success', 'School Exit Recorded');
+      }
+    } catch (err) {
+      showToast(err.message || 'Failed to record check-out', 'error');
     }
   };
 
@@ -1235,7 +1252,14 @@ export const Attendance = () => {
 
         {/* Action Controls for Staff */}
         {['super_admin', 'admin', 'principal', 'teacher'].includes(role) && (
-          <div className="flex items-center gap-2 self-start md:self-auto">
+          <div className="flex flex-wrap items-center gap-2 self-start md:self-auto">
+            <Link
+              to="/smart-attendance"
+              className="flex items-center gap-1.5 px-3.5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs rounded-xl shadow-xs transition"
+            >
+              <ScanFace className="w-4 h-4 text-cyan-400" />
+              <span>AI Camera Attendance</span>
+            </Link>
             {activeTab === 'daily' && (
               <button
                 onClick={handleSaveAttendance}
@@ -1662,19 +1686,30 @@ export const Attendance = () => {
                               />
                             </td>
 
-                            {/* Col E: Inspection Quick Link */}
+                            {/* Col E: Inspection Quick Link & School Exit Check-Out */}
                             <td className="py-3 px-3 text-center">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setDailySearch(student.name);
-                                  fetchIndividualStudentHistory(student._id);
-                                }}
-                                className="p-1.5 rounded-lg bg-slate-100 hover:bg-[#FFF0EB] text-slate-600 hover:text-[#FF5E3A] border border-slate-200 transition cursor-pointer"
-                                title="Inspect Monthly History"
-                              >
-                                <ChevronRight className="w-4 h-4" />
-                              </button>
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => handleStudentCheckOut(student)}
+                                  className="px-2 py-1 rounded-lg bg-sky-50 hover:bg-sky-600 text-sky-700 hover:text-white border border-sky-200 text-[11px] font-bold transition cursor-pointer inline-flex items-center gap-1"
+                                  title="Record School Exit / Check-Out & notify parent"
+                                >
+                                  <LogOut className="w-3 h-3" />
+                                  <span>Out</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setDailySearch(student.name);
+                                    fetchIndividualStudentHistory(student._id);
+                                  }}
+                                  className="p-1.5 rounded-lg bg-slate-100 hover:bg-[#FFF0EB] text-slate-600 hover:text-[#FF5E3A] border border-slate-200 transition cursor-pointer"
+                                  title="Inspect Monthly History"
+                                >
+                                  <ChevronRight className="w-4 h-4" />
+                                </button>
+                              </div>
                             </td>
                           </tr>
                         );

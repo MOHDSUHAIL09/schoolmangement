@@ -5,7 +5,8 @@ import {
   getMonthlyAttendance,
   getAttendanceReport,
   getStudentAttendanceSummary,
-  getAttendanceOverview
+  getAttendanceOverview,
+  checkOutStudent
 } from '../controllers/attendanceController.js';
 import { protect } from '../middleware/authMiddleware.js';
 import { authorizeRoles } from '../middleware/roleMiddleware.js';
@@ -15,6 +16,7 @@ const router = express.Router();
 router.use(protect);
 
 router.post('/bulk', authorizeRoles('super_admin', 'admin', 'principal', 'teacher'), markBulkAttendance);
+router.post('/checkout', authorizeRoles('super_admin', 'admin', 'principal', 'teacher'), checkOutStudent);
 router.get('/class', authorizeRoles('super_admin', 'admin', 'principal', 'teacher'), getAttendanceByClass);
 router.get('/monthly', authorizeRoles('super_admin', 'admin', 'principal', 'teacher'), getMonthlyAttendance);
 router.get('/report', authorizeRoles('super_admin', 'admin', 'principal', 'teacher'), getAttendanceReport);

@@ -14,12 +14,12 @@ const router = express.Router();
 router.use(protect);
 
 router.route('/')
-  .get(getAllTeachers)
+  .get(authorizeRoles('super_admin', 'admin', 'principal'), getAllTeachers)
   .post(authorizeRoles('super_admin', 'admin', 'principal'), createTeacher);
 
 router.route('/:id')
-  .get(getTeacherById)
+  .get(authorizeRoles('super_admin', 'admin', 'principal'), getTeacherById)
   .put(authorizeRoles('super_admin', 'admin', 'principal'), updateTeacher)
-  .delete(authorizeRoles('super_admin', 'admin'), deleteTeacher);
+  .delete(authorizeRoles('super_admin', 'admin', 'principal'), deleteTeacher);
 
 export default router;

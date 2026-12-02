@@ -16,11 +16,11 @@ const router = express.Router();
 router.use(protect);
 
 router.get('/teachers', getTeachers);
-router.get('/parents', getParents);
+router.get('/parents', authorizeRoles('super_admin', 'admin', 'principal', 'teacher'), getParents);
 
 router.route('/')
-  .get(authorizeRoles('super_admin', 'principal'), getAllUsers)
-  .post(authorizeRoles('super_admin', 'principal'), createUser);
+  .get(authorizeRoles('super_admin', 'admin', 'principal'), getAllUsers)
+  .post(authorizeRoles('super_admin', 'admin', 'principal'), createUser);
 
 router.route('/:id')
   .get(getUserById)

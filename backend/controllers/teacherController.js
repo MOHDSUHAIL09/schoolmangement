@@ -122,6 +122,8 @@ export const createTeacher = async (req, res, next) => {
       designation = 'Teaching Faculty',
       qualification = 'B.Ed., Master of Education',
       salary = 4500,
+      experienceYears = 3,
+      status = 'Active',
       gender = 'Female',
       dateOfBirth,
       joiningDate,
@@ -161,9 +163,14 @@ export const createTeacher = async (req, res, next) => {
       });
     }
 
-    // Generate unique Teacher ID
-    const count = await Teacher.countDocuments();
-    const teacherId = `TCH-${new Date().getFullYear()}-${String(count + 1).padStart(3, '0')}`;
+    // Generate guaranteed-unique Teacher ID even after deletions
+    const year = new Date().getFullYear();
+    let seq = (await Teacher.countDocuments()) + 1;
+    let teacherId = `TCH-${year}-${String(seq).padStart(3, '0')}`;
+    while (await Teacher.exists({ teacherId })) {
+      seq += 1;
+      teacherId = `TCH-${year}-${String(seq).padStart(3, '0')}`;
+    }
 
     const newTeacher = await Teacher.create({
       userId: user._id,
@@ -174,15 +181,16 @@ export const createTeacher = async (req, res, next) => {
       department,
       designation,
       qualification,
-      salary: Number(salary) || 4500,
+      salary: Number(salary) >= 0 ? Number(salary) : 0,
+      experienceYears: Number(experienceYears) >= 0 ? Number(experienceYears) : 0,
       gender,
       dateOfBirth: dateOfBirth ? new Date(dateOfBirth) : null,
       joiningDate: joiningDate ? new Date(joiningDate) : new Date(),
       address,
       profileImage: profileImage || '',
       assignedClasses: Array.isArray(assignedClasses) ? assignedClasses : [],
-      status: 'Active',
-      isActive: true
+      status: status || 'Active',
+      isActive: (status || 'Active') === 'Active'
     });
 
     res.status(201).json({
@@ -212,6 +220,10 @@ export const updateTeacher = async (req, res, next) => {
       designation,
       qualification,
       salary,
+      experienceYears,
+      joiningDate,
+      gender,
+      dateOfBirth,
       address,
       status,
       assignedClasses,
@@ -223,13 +235,17 @@ export const updateTeacher = async (req, res, next) => {
     if (department) teacher.department = department;
     if (designation) teacher.designation = designation;
     if (qualification) teacher.qualification = qualification;
-    if (salary !== undefined) teacher.salary = Number(salary);
+    if (salary !== undefined) teacher.salary = Math.max(0, Number(salary) || 0);
+    if (experienceYears !== undefined) teacher.experienceYears = Math.max(0, Number(experienceYears) || 0);
+    if (joiningDate) teacher.joiningDate = new Date(joiningDate);
+    if (gender) teacher.gender = gender;
+    if (dateOfBirth !== undefined) teacher.dateOfBirth = dateOfBirth ? new Date(dateOfBirth) : null;
     if (address !== undefined) teacher.address = address;
     if (status) {
       teacher.status = status;
       teacher.isActive = status === 'Active';
     }
-    if (assignedClasses) teacher.assignedClasses = assignedClasses;
+    if (Array.isArray(assignedClasses)) teacher.assignedClasses = assignedClasses;
     if (profileImage !== undefined) teacher.profileImage = profileImage;
 
     await teacher.save();

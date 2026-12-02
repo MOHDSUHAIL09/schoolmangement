@@ -2,7 +2,8 @@ import express from 'express';
 import {
   getConversations,
   getMessages,
-  sendMessage
+  sendMessage,
+  clearMessages
 } from '../controllers/chatController.js';
 import { protect } from '../middleware/authMiddleware.js';
 
@@ -13,5 +14,6 @@ router.use(protect);
 router.get('/conversations', getConversations);
 router.get('/messages/:receiverId', getMessages);
 router.post('/messages', sendMessage);
+router.delete('/messages/:receiverId', clearMessages);
 
 export default router;

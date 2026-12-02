@@ -28,7 +28,10 @@ export const getAllStudents = async (req, res, next) => {
     if (req.user.role === 'parent') {
       query.parentIds = req.user._id;
     } else if (req.user.role === 'student') {
-      query.userId = req.user._id;
+      query.$or = [
+        { userId: req.user._id },
+        ...(req.user.email ? [{ email: req.user.email.toLowerCase() }] : [])
+      ];
     }
 
     const skip = (parseInt(page) - 1) * parseInt(limit);
@@ -131,7 +134,7 @@ export const createStudent = async (req, res, next) => {
       email: email || '',
       phone: phone || '',
       address: address || '',
-      parentIds: Array.isArray(parentIds) ? parentIds : parentIds ? [parentIds] : [],
+      parentIds: Array.isArray(parentIds) ? parentIds.filter(Boolean) : parentIds ? [parentIds] : [],
       rollNumber: rollNumber || '1',
       classGrade,
       section: section || 'A',
@@ -141,6 +144,9 @@ export const createStudent = async (req, res, next) => {
       profileImage: profileImage || '',
       status: status || 'Active'
     });
+
+    await student.populate('parentIds', 'name email phone');
+    await student.populate('routeId', 'routeName vehicleNumber driverName driverPhone');
 
     res.status(201).json({
       success: true,
@@ -157,10 +163,30 @@ export const createStudent = async (req, res, next) => {
 // @access  Private (Admin / Principal)
 export const updateStudent = async (req, res, next) => {
   try {
-    const student = await Student.findByIdAndUpdate(req.params.id, req.body, {
+    const updates = { ...req.body };
+
+    if ('routeId' in updates) {
+      updates.routeId = updates.routeId || null;
+    }
+    if ('parentIds' in updates) {
+      updates.parentIds = Array.isArray(updates.parentIds)
+        ? updates.parentIds.filter(Boolean)
+        : updates.parentIds
+        ? [updates.parentIds]
+        : [];
+    }
+    if (typeof updates.name === 'string' && updates.name.trim()) {
+      const parts = updates.name.trim().split(/\s+/);
+      updates.firstName = parts[0] || '';
+      updates.lastName = parts.slice(1).join(' ') || '';
+    }
+
+    const student = await Student.findByIdAndUpdate(req.params.id, updates, {
       new: true,
       runValidators: true
-    }).populate('parentIds', 'name email phone');
+    })
+      .populate('parentIds', 'name email phone')
+      .populate('routeId', 'routeName vehicleNumber driverName driverPhone');
 
     if (!student) {
       return res.status(404).json({ success: false, message: 'Student not found' });
